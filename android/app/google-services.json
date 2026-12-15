@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "947123012802",
+    "project_id": "dosenest-417d9",
+    "storage_bucket": "dosenest-417d9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:947123012802:android:83d028c98e06d921d7275b",
+        "android_client_info": {
+          "package_name": "com.example.dosenest"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDiKQdc_qb2x81UJ0c49-BrDw4AiapCeyU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
