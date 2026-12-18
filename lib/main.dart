@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'auth/auth_service.dart';
 import 'firebase_options.dart';
 import 'localization/app_strings.dart';
 import 'screens/auth_screens.dart';
+import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'screens/splash_screen.dart';
 import 'screens/track_screen.dart';
@@ -17,6 +19,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   final onboardingSeen = prefs.getBool('onboarding_seen') ?? false;
+  final themeMode = _themeModeFromName(prefs.getString('theme_mode'));
+  final locale = _localeFromCode(prefs.getString('locale_code'));
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -27,13 +31,42 @@ Future<void> main() async {
   } on UnsupportedError {
     // Firebase web requires generated options from FlutterFire CLI.
   }
-  runApp(MyApp(onboardingSeen: onboardingSeen));
+  runApp(
+    MyApp(
+      onboardingSeen: onboardingSeen,
+      initialThemeMode: themeMode,
+      initialLocale: locale,
+    ),
+  );
+}
+
+ThemeMode _themeModeFromName(String? value) {
+  return switch (value) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
+}
+
+Locale? _localeFromCode(String? value) {
+  return switch (value) {
+    'en' => const Locale('en'),
+    'ar' => const Locale('ar'),
+    _ => null, // Follow system locale.
+  };
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({required this.onboardingSeen, super.key});
+  const MyApp({
+    required this.onboardingSeen,
+    required this.initialThemeMode,
+    required this.initialLocale,
+    super.key,
+  });
 
   final bool onboardingSeen;
+  final ThemeMode initialThemeMode;
+  final Locale? initialLocale;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -41,24 +74,29 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
-  ThemeMode _themeMode = ThemeMode.dark;
-  Locale _locale = const Locale('en');
+  late ThemeMode _themeMode = widget.initialThemeMode;
+  late Locale? _locale = widget.initialLocale;
   late bool _onboardingSeen = widget.onboardingSeen;
 
-  void _toggleTheme() {
-    setState(() {
-      _themeMode = _themeMode == ThemeMode.dark
-          ? ThemeMode.light
-          : ThemeMode.dark;
-    });
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    final value = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    };
+    await prefs.setString('theme_mode', value);
   }
 
-  void _toggleLocale() {
-    setState(() {
-      _locale = _locale.languageCode == 'en'
-          ? const Locale('ar')
-          : const Locale('en');
-    });
+  Future<void> _setLocale(Locale? locale) async {
+    setState(() => _locale = locale);
+    final prefs = await SharedPreferences.getInstance();
+    if (locale == null) {
+      await prefs.setString('locale_code', 'system');
+    } else {
+      await prefs.setString('locale_code', locale.languageCode);
+    }
   }
 
   void _showWelcome(BuildContext context) {
@@ -66,9 +104,7 @@ class _MyAppState extends State<MyApp> {
         ? null
         : FirebaseAuth.instance.currentUser;
     if (user != null) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => AccountScreen(user: user)),
-      );
+      _showHome(user);
       return;
     }
 
@@ -78,8 +114,7 @@ class _MyAppState extends State<MyApp> {
         MaterialPageRoute<void>(
           builder: (_) => LoginScreen(
             onRegister: _showRegister,
-            onToggleTheme: _toggleTheme,
-            onToggleLocale: _toggleLocale,
+            onAuthenticated: _showHome,
           ),
         ),
       );
@@ -88,11 +123,7 @@ class _MyAppState extends State<MyApp> {
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => WelcomeScreen(
-          onContinue: _showSetup,
-          onToggleTheme: _toggleTheme,
-          onToggleLocale: _toggleLocale,
-        ),
+        builder: (_) => WelcomeScreen(onContinue: _showSetup),
       ),
     );
   }
@@ -101,11 +132,7 @@ class _MyAppState extends State<MyApp> {
   void _showSetup() {
     _navigatorKey.currentState!.push(
       MaterialPageRoute<void>(
-        builder: (_) => SetupScreen(
-          onContinue: _showTrack,
-          onToggleTheme: _toggleTheme,
-          onToggleLocale: _toggleLocale,
-        ),
+        builder: (_) => SetupScreen(onContinue: _showTrack),
       ),
     );
   }
@@ -114,11 +141,7 @@ class _MyAppState extends State<MyApp> {
   void _showTrack() {
     _navigatorKey.currentState!.push(
       MaterialPageRoute<void>(
-        builder: (_) => TrackScreen(
-          onGetStarted: _completeOnboarding,
-          onToggleTheme: _toggleTheme,
-          onToggleLocale: _toggleLocale,
-        ),
+        builder: (_) => TrackScreen(onGetStarted: _completeOnboarding),
       ),
     );
   }
@@ -136,13 +159,47 @@ class _MyAppState extends State<MyApp> {
     _showLogin();
   }
 
+  void _showHome(User user) {
+    _navigatorKey.currentState!.pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => HomeScreen(
+          user: user,
+          onSignOut: _handleSignOut,
+          themeMode: _themeMode,
+          locale: _locale,
+          onThemeModeChanged: _setThemeMode,
+          onLocaleChanged: _setLocale,
+        ),
+      ),
+      (_) => false,
+    );
+  }
+
+  Future<void> _handleSignOut() async {
+    try {
+      await AuthService.signOut();
+    } catch (_) {
+      // Ignore sign-out errors here; auth screen will handle next attempt.
+    }
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    nav.pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => LoginScreen(
+          onRegister: _showRegister,
+          onAuthenticated: _showHome,
+        ),
+      ),
+      (_) => false,
+    );
+  }
+
   void _showLogin() {
     _navigatorKey.currentState!.push(
       MaterialPageRoute<void>(
         builder: (_) => LoginScreen(
           onRegister: _showRegister,
-          onToggleTheme: _toggleTheme,
-          onToggleLocale: _toggleLocale,
+          onAuthenticated: _showHome,
         ),
       ),
     );
@@ -153,8 +210,7 @@ class _MyAppState extends State<MyApp> {
       MaterialPageRoute<void>(
         builder: (_) => RegisterScreen(
           onLogin: _showLogin,
-          onToggleTheme: _toggleTheme,
-          onToggleLocale: _toggleLocale,
+          onAuthenticated: _showHome,
         ),
       ),
     );
@@ -171,17 +227,19 @@ class _MyAppState extends State<MyApp> {
       themeMode: _themeMode,
       locale: _locale,
       supportedLocales: const [Locale('en'), Locale('ar')],
+      localeResolutionCallback: (deviceLocale, supportedLocales) {
+        if (_locale != null) return _locale;
+        final code = deviceLocale?.languageCode;
+        if (code == 'ar') return const Locale('ar');
+        return const Locale('en');
+      },
       localizationsDelegates: const [
         AppStringsDelegate(),
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      home: SplashScreen(
-        onFinished: (context) => _showWelcome(context),
-        onToggleTheme: _toggleTheme,
-        onToggleLocale: _toggleLocale,
-      ),
+      home: SplashScreen(onFinished: (context) => _showWelcome(context)),
     );
   }
 }

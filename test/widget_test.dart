@@ -14,22 +14,18 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 568));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp(onboardingSeen: false));
+    await tester.pumpWidget(
+      const MyApp(
+        onboardingSeen: false,
+        initialThemeMode: ThemeMode.light,
+        initialLocale: Locale('ar'),
+      ),
+    );
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
 
-    // 1. Welcome
-    expect(find.text('Welcome'), findsOneWidget);
-    await tester.tap(find.text('العربية'));
-    await tester.pumpAndSettle();
+    // 1. Welcome (locale comes from system/default, not from the screen)
     expect(find.text('مرحبًا بك'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('الوضع الفاتح'));
-    await tester.pumpAndSettle();
-    expect(
-      Theme.of(tester.element(find.text('مرحبًا بك'))).brightness,
-      Brightness.light,
-    );
 
     // 2. Setup & Permissions (Enable Reminders)
     await tester.tap(find.text('متابعة'));
@@ -57,7 +53,7 @@ void main() {
     expect(find.text('مرحبًا بعودتك'), findsOneWidget);
     expect(find.text('البريد الإلكتروني'), findsOneWidget);
 
-    // 4. Create account
+    // 5. Create account
     await tester.ensureVisible(find.text('إنشاء حساب'));
     await tester.tap(find.text('إنشاء حساب'));
     await tester.pumpAndSettle();

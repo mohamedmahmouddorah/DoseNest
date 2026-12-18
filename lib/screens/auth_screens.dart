@@ -9,14 +9,12 @@ import '../widgets/auth_widgets.dart';
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     required this.onRegister,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
+    required this.onAuthenticated,
     super.key,
   });
 
   final VoidCallback onRegister;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
+  final void Function(User user) onAuthenticated;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -54,12 +52,8 @@ class _LoginScreenState extends State<LoginScreen> {
         email: _email.text,
         password: _password.text,
       );
-      if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => AccountScreen(user: credential.user!),
-        ),
-      );
+      if (!mounted || credential.user == null) return;
+      widget.onAuthenticated(credential.user!);
     } on FirebaseNotReadyException {
       if (mounted) showAppMessage(context, strings.text('firebaseUnavailable'));
     } on FirebaseAuthException catch (error) {
@@ -71,12 +65,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   void _forgotPassword() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ResetPasswordScreen(
-          onToggleTheme: widget.onToggleTheme,
-          onToggleLocale: widget.onToggleLocale,
-        ),
-      ),
+      MaterialPageRoute<void>(builder: (_) => const ResetPasswordScreen()),
     );
   }
 
@@ -84,8 +73,6 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     return _AuthPage(
-      onToggleTheme: widget.onToggleTheme,
-      onToggleLocale: widget.onToggleLocale,
       child: Form(
         key: _formKey,
         child: Column(
@@ -165,14 +152,12 @@ class _LoginScreenState extends State<LoginScreen> {
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({
     required this.onLogin,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
+    required this.onAuthenticated,
     super.key,
   });
 
   final VoidCallback onLogin;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
+  final void Function(User user) onAuthenticated;
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -221,13 +206,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         email: _email.text,
         password: _password.text,
       );
-      if (!mounted) return;
+      if (!mounted || credential.user == null) return;
       showAppMessage(context, strings.text('registered'));
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => AccountScreen(user: credential.user!),
-        ),
-      );
+      widget.onAuthenticated(credential.user!);
     } on FirebaseNotReadyException {
       if (mounted) showAppMessage(context, strings.text('firebaseUnavailable'));
     } on FirebaseAuthException catch (error) {
@@ -241,8 +222,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     return _AuthPage(
-      onToggleTheme: widget.onToggleTheme,
-      onToggleLocale: widget.onToggleLocale,
       child: Form(
         key: _formKey,
         child: Column(
@@ -354,14 +333,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 }
 
 class ResetPasswordScreen extends StatefulWidget {
-  const ResetPasswordScreen({
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-    super.key,
-  });
-
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
+  const ResetPasswordScreen({super.key});
 
   @override
   State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
@@ -390,6 +362,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     } on FirebaseNotReadyException {
       if (mounted) showAppMessage(context, strings.text('firebaseUnavailable'));
     } on FirebaseAuthException catch (error) {
+      debugPrint('Password reset error: ${error.code} - ${error.message}');
       if (mounted) showAppMessage(context, strings.authError(error.code));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -400,8 +373,6 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     return _AuthPage(
-      onToggleTheme: widget.onToggleTheme,
-      onToggleLocale: widget.onToggleLocale,
       child: Form(
         key: _formKey,
         child: Column(
@@ -494,6 +465,13 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               onPressed: _submit,
               busy: _busy,
             ),
+            if (_emailRequested) ...[
+              const SizedBox(height: 10),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(strings.text('backToSignIn')),
+              ),
+            ],
           ],
         ),
       ),
@@ -577,15 +555,9 @@ class _AccountScreenState extends State<AccountScreen> {
 }
 
 class _AuthPage extends StatelessWidget {
-  const _AuthPage({
-    required this.child,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-  });
+  const _AuthPage({required this.child});
 
   final Widget child;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
 
   @override
   Widget build(BuildContext context) {
@@ -607,13 +579,6 @@ class _AuthPage extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Align(
-                          alignment: AlignmentDirectional.topEnd,
-                          child: DisplayOptions(
-                            onToggleTheme: onToggleTheme,
-                            onToggleLocale: onToggleLocale,
-                          ),
-                        ),
                         const SizedBox(height: 20),
                         child,
                       ],

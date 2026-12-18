@@ -6,16 +6,9 @@ import '../widgets/auth_widgets.dart';
 
 /// Third onboarding page: medication tracking overview.
 class TrackScreen extends StatelessWidget {
-  const TrackScreen({
-    required this.onGetStarted,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-    super.key,
-  });
+  const TrackScreen({required this.onGetStarted, super.key});
 
   final VoidCallback onGetStarted;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
 
   @override
   Widget build(BuildContext context) {
@@ -39,13 +32,6 @@ class TrackScreen extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Align(
-                          alignment: AlignmentDirectional.topEnd,
-                          child: DisplayOptions(
-                            onToggleTheme: onToggleTheme,
-                            onToggleLocale: onToggleLocale,
-                          ),
-                        ),
                         SizedBox(height: compact ? 20 : 36),
                         _TrackArt(size: compact ? 140 : 168),
                         const SizedBox(height: 28),

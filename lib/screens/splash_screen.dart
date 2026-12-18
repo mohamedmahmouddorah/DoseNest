@@ -6,16 +6,9 @@ import '../localization/app_strings.dart';
 import '../widgets/auth_widgets.dart';
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({
-    required this.onFinished,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-    super.key,
-  });
+  const SplashScreen({required this.onFinished, super.key});
 
   final void Function(BuildContext) onFinished;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -47,13 +40,6 @@ class _SplashScreenState extends State<SplashScreen> {
           padding: const EdgeInsets.all(22),
           child: Column(
             children: [
-              Align(
-                alignment: AlignmentDirectional.topEnd,
-                child: DisplayOptions(
-                  onToggleTheme: widget.onToggleTheme,
-                  onToggleLocale: widget.onToggleLocale,
-                ),
-              ),
               const Spacer(),
               const BrandMark(size: 112),
               const SizedBox(height: 22),

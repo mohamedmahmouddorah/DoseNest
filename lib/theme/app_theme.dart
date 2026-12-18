@@ -1,26 +1,31 @@
 import 'package:flutter/material.dart';
 
+import 'app_colors.dart';
+
+export 'app_colors.dart';
+
 class AppTheme {
-  static const teal = Color(0xFF03A9A5);
-  static const aqua = Color(0xFF38D9CB);
-  static const navy = Color(0xFF0B1F34);
+  // Backward-compatible aliases. Prefer AppColors.* in new code.
+  static const Color teal = AppColors.teal;
+  static const Color aqua = AppColors.aqua;
+  static const Color navy = AppColors.navy;
 
   static ThemeData get light => _createTheme(
     brightness: Brightness.light,
-    background: const Color(0xFFF2F7FB),
-    surface: Colors.white,
-    foreground: const Color(0xFF10263B),
-    muted: const Color(0xFF687C8D),
-    field: const Color(0xFFEAF1F6),
+    background: AppColors.lightBackground,
+    surface: AppColors.lightSurface,
+    foreground: AppColors.lightForeground,
+    muted: AppColors.lightMuted,
+    field: AppColors.lightField,
   );
 
   static ThemeData get dark => _createTheme(
     brightness: Brightness.dark,
-    background: const Color(0xFF07131F),
-    surface: const Color(0xFF101F2C),
-    foreground: const Color(0xFFF3F8FC),
-    muted: const Color(0xFF9FB0BF),
-    field: const Color(0xFF1B2B39),
+    background: AppColors.darkBackground,
+    surface: AppColors.darkSurface,
+    foreground: AppColors.darkForeground,
+    muted: AppColors.darkMuted,
+    field: AppColors.darkField,
   );
 
   static ThemeData _createTheme({
@@ -33,12 +38,12 @@ class AppTheme {
   }) {
     final scheme = ColorScheme(
       brightness: brightness,
-      primary: teal,
-      onPrimary: Colors.white,
-      secondary: aqua,
-      onSecondary: navy,
-      error: const Color(0xFFE45D69),
-      onError: Colors.white,
+      primary: AppColors.teal,
+      onPrimary: AppColors.white,
+      secondary: AppColors.aqua,
+      onSecondary: AppColors.navy,
+      error: AppColors.error,
+      onError: AppColors.white,
       surface: surface,
       onSurface: foreground,
     );
@@ -72,15 +77,15 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: teal, width: 1.5),
+          borderSide: const BorderSide(color: AppColors.teal, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Color(0xFFE45D69)),
+          borderSide: const BorderSide(color: AppColors.error),
         ),
         focusedErrorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: Color(0xFFE45D69), width: 1.5),
+          borderSide: const BorderSide(color: AppColors.error, width: 1.5),
         ),
       ),
       snackBarTheme: SnackBarThemeData(

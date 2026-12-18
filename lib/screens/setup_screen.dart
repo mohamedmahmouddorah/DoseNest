@@ -6,16 +6,9 @@ import '../widgets/auth_widgets.dart';
 
 /// Second onboarding page: "Enable Reminders" / Setup & Permissions.
 class SetupScreen extends StatelessWidget {
-  const SetupScreen({
-    required this.onContinue,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-    super.key,
-  });
+  const SetupScreen({required this.onContinue, super.key});
 
   final VoidCallback onContinue;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
 
   @override
   Widget build(BuildContext context) {
@@ -39,13 +32,6 @@ class SetupScreen extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Align(
-                          alignment: AlignmentDirectional.topEnd,
-                          child: DisplayOptions(
-                            onToggleTheme: onToggleTheme,
-                            onToggleLocale: onToggleLocale,
-                          ),
-                        ),
                         SizedBox(height: compact ? 20 : 36),
                         _ReminderArt(size: compact ? 140 : 168),
                         const SizedBox(height: 28),

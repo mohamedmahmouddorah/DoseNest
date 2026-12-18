@@ -5,16 +5,9 @@ import '../theme/app_theme.dart';
 import '../widgets/auth_widgets.dart';
 
 class WelcomeScreen extends StatelessWidget {
-  const WelcomeScreen({
-    required this.onContinue,
-    required this.onToggleTheme,
-    required this.onToggleLocale,
-    super.key,
-  });
+  const WelcomeScreen({required this.onContinue, super.key});
 
   final VoidCallback onContinue;
-  final VoidCallback onToggleTheme;
-  final VoidCallback onToggleLocale;
 
   @override
   Widget build(BuildContext context) {
@@ -38,13 +31,6 @@ class WelcomeScreen extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Align(
-                          alignment: AlignmentDirectional.topEnd,
-                          child: DisplayOptions(
-                            onToggleTheme: onToggleTheme,
-                            onToggleLocale: onToggleLocale,
-                          ),
-                        ),
                         SizedBox(height: compact ? 20 : 36),
                         BrandMark(size: compact ? 140 : 168),
                         const SizedBox(height: 28),
