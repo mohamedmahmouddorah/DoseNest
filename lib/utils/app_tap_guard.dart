@@ -38,7 +38,7 @@ class _TapGate {
             now - previous < AppTapGuard._minimumTapInterval)) {
       return;
     }
-    _lastAcceptedTap = now;
+    _lastAcceptedTap = now;  
 
     final dynamic result;
     try {

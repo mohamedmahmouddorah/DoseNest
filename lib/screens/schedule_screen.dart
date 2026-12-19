@@ -7,6 +7,7 @@ import '../theme/app_colors.dart';
 import '../utils/box_preferences.dart';
 import '../utils/formatters.dart';
 import '../utils/app_tap_guard.dart';
+import '../utils/notification_service.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/auth_widgets.dart';
 
@@ -45,10 +46,36 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     final results = await Future.wait<Object>(<Future<Object>>[
       _api.getAssignments(),
       _api.getSchedules(),
+      _api.getBoxes(),
     ]);
     final assignments = results[0] as List<Assignment>;
+    final schedules = results[1] as List<Schedule>;
+    final boxData =
+        results[2] as ({List<MedicineBox> boxes, DeviceStatus device});
     _assignments = assignments;
-    return (assignments: assignments, schedules: results[1] as List<Schedule>);
+
+    // Keep local dose reminders in sync with the latest schedules (part 8).
+    final boxLabels = <int, String>{..._boxLabels};
+    for (final box in boxData.boxes) {
+      boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
+    }
+    final assignmentById = {for (final a in assignments) a.id: a};
+    try {
+      var title = 'Time for your medication';
+      if (mounted) {
+        title = AppStrings.of(context).text('doseReminderTitle');
+      }
+      await NotificationService.instance.syncSchedules(
+        schedules: schedules,
+        assignmentsById: assignmentById,
+        boxLabels: boxLabels,
+        title: title,
+      );
+    } catch (_) {
+      // Notification scheduling must not break schedule display.
+    }
+
+    return (assignments: assignments, schedules: schedules);
   }
 
   void _refresh() {

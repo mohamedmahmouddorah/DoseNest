@@ -2,17 +2,51 @@ import 'package:flutter/material.dart';
 
 import '../localization/app_strings.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_tap_guard.dart';
+import '../utils/notification_service.dart';
 import '../widgets/auth_widgets.dart';
 
 /// Second onboarding page: "Enable Reminders" / Setup & Permissions.
-class SetupScreen extends StatelessWidget {
+class SetupScreen extends StatefulWidget {
   const SetupScreen({required this.onContinue, super.key});
 
   final VoidCallback onContinue;
 
   @override
+  State<SetupScreen> createState() => _SetupScreenState();
+}
+
+class _SetupScreenState extends State<SetupScreen> {
+  bool _busy = false;
+
+  Future<void> _enableReminders() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final service = NotificationService.instance;
+      await service.init();
+      final granted = await service.areNotificationsAllowed();
+      if (granted) {
+        await service.setEnabled(true);
+        if (mounted) {
+          await service.showTestNotification(AppStrings.of(context));
+        }
+      } else {
+        // Open notification settings directly (no system permission dialog).
+        await service.openNotificationSettings();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        widget.onContinue();
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
+    final theme = Theme.of(context);
     return Scaffold(
       body: AuthBackground(
         child: LayoutBuilder(
@@ -38,39 +72,42 @@ class SetupScreen extends StatelessWidget {
                         Text(
                           strings.text('setupTitle'),
                           textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.headlineMedium
-                              ?.copyWith(fontWeight: FontWeight.w800),
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         Text(
                           strings.text('setupBody'),
                           textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodyLarge
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                                height: 1.5,
-                              ),
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.5,
+                          ),
                         ),
                         SizedBox(height: compact ? 32 : 44),
                         PrimaryButton(
-                          label: strings.text('continueAction'),
-                          onPressed: onContinue,
-                          icon: Icons.arrow_forward_rounded,
+                          label: strings.text('enableReminders'),
+                          onPressed: AppTapGuard.protect(_enableReminders),
+                          icon: Icons.notifications_active_rounded,
+                          busy: _busy,
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 12),
+                        TextButton(
+                          onPressed: AppTapGuard.protect(
+                            _busy ? null : widget.onContinue,
+                          ),
+                          child: Text(strings.text('notNow')),
+                        ),
+                        const SizedBox(height: 16),
                         const _PageDots(count: 3, active: 1),
                         SizedBox(height: compact ? 16 : 28),
                         Text(
                           strings.text('tagline'),
                           textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),

@@ -15,6 +15,7 @@ import 'screens/splash_screen.dart';
 import 'screens/track_screen.dart';
 import 'screens/welcome_screen.dart';
 import 'theme/app_theme.dart';
+import 'utils/notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +23,7 @@ Future<void> main() async {
   final onboardingSeen = prefs.getBool('onboarding_seen') ?? false;
   final themeMode = _themeModeFromName(prefs.getString('theme_mode'));
   final locale = _localeFromCode(prefs.getString('locale_code'));
+  await NotificationService.instance.init();
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,

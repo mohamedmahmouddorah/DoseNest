@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api_models.dart';
 import '../api/dose_nest_api.dart';
@@ -10,6 +11,7 @@ import '../theme/app_theme.dart';
 import '../utils/box_preferences.dart';
 import '../utils/app_tap_guard.dart';
 import '../utils/formatters.dart';
+import '../utils/notification_service.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/auth_widgets.dart';
 
@@ -65,6 +67,53 @@ class _HomeScreenState extends State<HomeScreen> {
     BoxPreferences.loadLabels().then((labels) {
       if (mounted) setState(() => _boxLabels = labels);
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybePromptNotifications();
+    });
+  }
+
+  Future<void> _maybePromptNotifications() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final prompted = prefs.getBool('notification_prompt_shown') ?? false;
+      if (prompted || !mounted) return;
+      await prefs.setBool('notification_prompt_shown', true);
+      if (!mounted) return;
+
+      final strings = AppStrings.of(context);
+      final allow = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(strings.text('notificationPromptTitle')),
+          content: Text(strings.text('notificationPromptBody')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(strings.text('later')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(strings.text('allow')),
+            ),
+          ],
+        ),
+      );
+
+      if (allow != true || !mounted) return;
+      final service = NotificationService.instance;
+      await service.init();
+      final granted = await service.areNotificationsAllowed();
+      if (granted) {
+        await service.setEnabled(true);
+        if (!mounted) return;
+        await service.showTestNotification(strings);
+      } else {
+        // Open notification settings directly (no system permission dialog).
+        await service.openNotificationSettings();
+      }
+    } catch (_) {
+      // Prompt is best-effort and must not block the dashboard.
+    }
   }
 
   Future<_DashboardData> _load() async {
@@ -72,12 +121,37 @@ class _HomeScreenState extends State<HomeScreen> {
       _api.getBoxes(),
       _api.getDoseLogs(perPage: 50),
       _api.getAssignments(),
+      _api.getSchedules(),
     ]);
     final boxData =
         results[0] as ({List<MedicineBox> boxes, DeviceStatus device});
+    final assignments = results[2] as List<Assignment>;
+    final schedules = results[3] as List<Schedule>;
+
+    // Best-effort sync so dose reminders stay scheduled (part 8).
+    try {
+      final boxLabels = <int, String>{..._boxLabels};
+      for (final box in boxData.boxes) {
+        boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
+      }
+      final assignmentById = {for (final a in assignments) a.id: a};
+      var title = 'Time for your medication';
+      if (mounted) {
+        title = AppStrings.of(context).text('doseReminderTitle');
+      }
+      await NotificationService.instance.syncSchedules(
+        schedules: schedules,
+        assignmentsById: assignmentById,
+        boxLabels: boxLabels,
+        title: title,
+      );
+    } catch (_) {
+      // Never block dashboard loading on notification scheduling.
+    }
+
     return (
       boxes: boxData.boxes,
-      assignments: results[2] as List<Assignment>,
+      assignments: assignments,
       device: boxData.device,
       logs: results[1] as DoseLogPage,
     );
@@ -1041,9 +1115,100 @@ class _ProfileTab extends StatefulWidget {
   State<_ProfileTab> createState() => _ProfileTabState();
 }
 
-class _ProfileTabState extends State<_ProfileTab> {
+class _ProfileTabState extends State<_ProfileTab>
+    with WidgetsBindingObserver {
   late ThemeMode _themeMode = widget.themeMode;
   late String _localeCode = widget.locale?.languageCode ?? 'system';
+  bool _notificationsEnabled = false;
+  bool _notificationBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshNotificationState();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshNotificationState();
+    }
+  }
+
+  Future<void> _refreshNotificationState() async {
+    final service = NotificationService.instance;
+    final enabled = await service.isEnabled();
+    if (!mounted) return;
+    setState(() {
+      _notificationsEnabled = enabled;
+    });
+  }
+
+  Future<void> _toggleNotifications(bool value) async {
+    if (_notificationBusy) return;
+    final strings = AppStrings.of(context);
+    setState(() => _notificationBusy = true);
+    try {
+      final service = NotificationService.instance;
+      if (value) {
+        await service.init();
+        final granted = await service.areNotificationsAllowed();
+        if (granted) {
+          await service.setEnabled(true);
+          if (mounted) setState(() => _notificationsEnabled = true);
+        } else {
+          // Permission not granted: open notification settings directly.
+          await service.openNotificationSettings();
+          if (mounted) {
+            setState(() => _notificationsEnabled = false);
+            showAppMessage(context, strings.text('notificationPermissionDenied'));
+          }
+        }
+      } else {
+        await service.setEnabled(false);
+        if (mounted) setState(() => _notificationsEnabled = false);
+      }
+    } finally {
+      if (mounted) setState(() => _notificationBusy = false);
+      _refreshNotificationState();
+    }
+  }
+
+  Future<void> _sendTestNotification() async {
+    if (_notificationBusy) return;
+    final strings = AppStrings.of(context);
+    setState(() => _notificationBusy = true);
+    try {
+      final service = NotificationService.instance;
+      await service.init();
+      final granted = await service.areNotificationsAllowed();
+      if (!granted) {
+        // Permission is off: open notification settings directly and do not send.
+        await service.openNotificationSettings();
+        if (mounted) {
+          showAppMessage(context, strings.text('notificationPermissionDenied'));
+        }
+        return;
+      }
+      await service.setEnabled(true);
+      if (mounted) setState(() => _notificationsEnabled = true);
+      await service.showTestNotification(strings);
+      if (mounted) {
+        showAppMessage(context, strings.text('testNotificationSent'));
+      }
+    } finally {
+      if (mounted) setState(() => _notificationBusy = false);
+      _refreshNotificationState();
+    }
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -1171,6 +1336,49 @@ class _ProfileTabState extends State<_ProfileTab> {
                       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                 ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SettingsCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SettingLabel(
+                icon: Icons.notifications_active_rounded,
+                label: strings.text('notifications'),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                strings.text('notificationsHint'),
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: AppColors.muted(context)),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                value: _notificationsEnabled,
+                onChanged: _notificationBusy ? null : _toggleNotifications,
+                title: Text(strings.text('remindersEnabled')),
+                subtitle: Text(
+                  _notificationsEnabled
+                      ? strings.text('remindersEnabledOn')
+                      : strings.text('remindersEnabledOff'),
+                ),
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: AppTapGuard.protect(
+                    _notificationBusy ? null : _sendTestNotification,
+                  ),
+                  icon: const Icon(Icons.notification_add_outlined),
+                  label: Text(strings.text('testNotification')),
+                ),
               ),
             ],
           ),
