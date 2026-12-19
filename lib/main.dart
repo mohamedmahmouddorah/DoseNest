@@ -8,6 +8,7 @@ import 'auth/auth_service.dart';
 import 'firebase_options.dart';
 import 'localization/app_strings.dart';
 import 'screens/auth_screens.dart';
+import 'screens/box_setup_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'screens/splash_screen.dart';
@@ -99,12 +100,26 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
-  void _showWelcome(BuildContext context) {
+  Future<void> _showWelcome(BuildContext context) async {
+    final prefs = await SharedPreferences.getInstance();
+    final requireLoginAfterPasswordReset =
+        prefs.getBool('require_login_after_password_reset') ?? false;
     final user = Firebase.apps.isEmpty
         ? null
         : FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      _showHome(user);
+
+    if (requireLoginAfterPasswordReset) {
+      if (user != null) await AuthService.signOut();
+      await prefs.remove('require_login_after_password_reset');
+      if (!mounted) return;
+    }
+    if (!context.mounted) return;
+
+    final authenticatedUser = Firebase.apps.isEmpty
+        ? null
+        : FirebaseAuth.instance.currentUser;
+    if (authenticatedUser != null) {
+      _showHome(authenticatedUser);
       return;
     }
 
@@ -154,9 +169,19 @@ class _MyAppState extends State<MyApp> {
     _onboardingSeen = true;
   }
 
+  /// Last onboarding step: name the three seeded boxes once, locally.
   Future<void> _completeOnboarding() async {
+    await _navigatorKey.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => BoxSetupScreen(onFinished: _finishOnboarding),
+      ),
+    );
+  }
+
+  Future<void> _finishOnboarding() async {
     await _markOnboardingSeen();
-    _showLogin();
+    if (!mounted) return;
+    _showLogin(replace: true);
   }
 
   void _showHome(User user) {
@@ -185,33 +210,32 @@ class _MyAppState extends State<MyApp> {
     if (nav == null) return;
     nav.pushAndRemoveUntil(
       MaterialPageRoute<void>(
-        builder: (_) => LoginScreen(
-          onRegister: _showRegister,
-          onAuthenticated: _showHome,
-        ),
+        builder: (_) =>
+            LoginScreen(onRegister: _showRegister, onAuthenticated: _showHome),
       ),
       (_) => false,
     );
   }
 
-  void _showLogin() {
-    _navigatorKey.currentState!.push(
-      MaterialPageRoute<void>(
-        builder: (_) => LoginScreen(
-          onRegister: _showRegister,
-          onAuthenticated: _showHome,
-        ),
-      ),
+  void _showLogin({bool replace = false}) {
+    final route = MaterialPageRoute<void>(
+      builder: (_) =>
+          LoginScreen(onRegister: _showRegister, onAuthenticated: _showHome),
     );
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    if (replace) {
+      nav.pushReplacement(route);
+    } else {
+      nav.push(route);
+    }
   }
 
   void _showRegister() {
     _navigatorKey.currentState!.push(
       MaterialPageRoute<void>(
-        builder: (_) => RegisterScreen(
-          onLogin: _showLogin,
-          onAuthenticated: _showHome,
-        ),
+        builder: (_) =>
+            RegisterScreen(onLogin: _showLogin, onAuthenticated: _showHome),
       ),
     );
   }
@@ -239,6 +263,14 @@ class _MyAppState extends State<MyApp> {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
+      builder: (context, child) {
+        final mediaQuery = MediaQuery.of(context);
+        final scale = mediaQuery.textScaler.scale(1.0).clamp(0.8, 1.2);
+        return MediaQuery(
+          data: mediaQuery.copyWith(textScaler: TextScaler.linear(scale)),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: SplashScreen(onFinished: (context) => _showWelcome(context)),
     );
   }

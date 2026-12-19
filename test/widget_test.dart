@@ -9,7 +9,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('splash → welcome → setup → track → auth flow (first launch)', (
+  testWidgets(
+    'splash → welcome → setup → track → box setup → auth flow (first launch)',
+    (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 568));
@@ -47,13 +49,19 @@ void main() {
       findsOneWidget,
     );
 
-    // 4. Get started → sign in
+    // 4. Get started → one-time box naming
     await tester.tap(find.text('ابدأ الآن'));
     await tester.pumpAndSettle();
+    expect(find.text('إعداد صناديق الدواء'), findsOneWidget);
+    await tester.ensureVisible(find.text('حفظ ومتابعة'));
+    await tester.tap(find.text('حفظ ومتابعة'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+
+    // 5. Sign in
     expect(find.text('مرحبًا بعودتك'), findsOneWidget);
     expect(find.text('البريد الإلكتروني'), findsOneWidget);
 
-    // 5. Create account
+    // 6. Create account
     await tester.ensureVisible(find.text('إنشاء حساب'));
     await tester.tap(find.text('إنشاء حساب'));
     await tester.pumpAndSettle();

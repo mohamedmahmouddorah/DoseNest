@@ -32,6 +32,31 @@ succeed. Never commit private service-account credentials or server keys.
 
 ```shell
 flutter pub get
-flutter run
 flutter test
 ```
+
+### Mobile (recommended)
+
+```shell
+flutter run --dart-define=DOSE_NEST_APP_KEY=YOUR_APP_API_KEY
+```
+
+Mobile apps are not subject to browser CORS rules, so they can call the hosted
+API directly.
+
+### Flutter web
+
+The hosted API currently does not return CORS headers, so a browser on
+`localhost` cannot call it directly with the `X-API-KEY` header. Use the local
+proxy:
+
+```powershell
+.\run_web.ps1
+```
+
+The script reads `dosenest.env` (git-ignored), starts `tool/api_proxy.dart` on
+`http://localhost:8090`, then runs Flutter web on port `5911` with both
+`DOSE_NEST_APP_KEY` and `DOSE_NEST_BASE_URL` set. Do not commit `dosenest.env`.
+
+For a production web deployment, configure CORS on the API server instead of
+using this local proxy.

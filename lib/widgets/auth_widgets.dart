@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../localization/app_strings.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_tap_guard.dart';
 
 class AuthBackground extends StatelessWidget {
   const AuthBackground({required this.child, super.key});
@@ -25,7 +26,9 @@ class AuthBackground extends StatelessWidget {
           left: -140,
           child: _Glow(color: AppTheme.aqua.withValues(alpha: dark ? .1 : .13)),
         ),
-        SafeArea(child: child),
+        // Stack's default alignment is topStart. Fill it so child columns get
+        // tight constraints and centre correctly on every screen size.
+        Positioned.fill(child: SafeArea(child: child)),
       ],
     );
   }
@@ -139,7 +142,7 @@ class PrimaryButton extends StatelessWidget {
       height: 54,
       width: double.infinity,
       child: FilledButton(
-        onPressed: busy ? null : onPressed,
+        onPressed: AppTapGuard.protect(busy ? null : onPressed),
         style: FilledButton.styleFrom(
           backgroundColor: AppTheme.teal,
           foregroundColor: Colors.white,

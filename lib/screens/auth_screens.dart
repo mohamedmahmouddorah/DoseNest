@@ -1,9 +1,11 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/auth_service.dart';
 import '../localization/app_strings.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_tap_guard.dart';
 import '../widgets/auth_widgets.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -44,6 +46,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final strings = AppStrings.of(context);
     if (!_formKey.currentState!.validate()) return;
     setState(() => _busy = true);
@@ -114,8 +117,9 @@ class _LoginScreenState extends State<LoginScreen> {
                   ? strings.text('passwordRequired')
                   : null,
               suffix: IconButton(
-                onPressed: () =>
-                    setState(() => _passwordVisible = !_passwordVisible),
+                onPressed: AppTapGuard.protect(
+                  () => setState(() => _passwordVisible = !_passwordVisible),
+                ),
                 icon: Icon(
                   _passwordVisible
                       ? Icons.visibility_off_rounded
@@ -126,7 +130,7 @@ class _LoginScreenState extends State<LoginScreen> {
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: TextButton(
-                onPressed: _forgotPassword,
+                onPressed: AppTapGuard.protect(_forgotPassword),
                 child: Text(strings.text('forgotPassword')),
               ),
             ),
@@ -193,6 +197,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final strings = AppStrings.of(context);
     if (!_formKey.currentState!.validate()) return;
     if (!_acceptedTerms) {
@@ -276,8 +281,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 return null;
               },
               suffix: IconButton(
-                onPressed: () =>
-                    setState(() => _passwordVisible = !_passwordVisible),
+                onPressed: AppTapGuard.protect(
+                  () => setState(() => _passwordVisible = !_passwordVisible),
+                ),
                 icon: Icon(
                   _passwordVisible
                       ? Icons.visibility_off_rounded
@@ -297,8 +303,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ? strings.text('passwordsMismatch')
                   : null,
               suffix: IconButton(
-                onPressed: () => setState(
-                  () => _confirmPasswordVisible = !_confirmPasswordVisible,
+                onPressed: AppTapGuard.protect(
+                  () => setState(
+                    () => _confirmPasswordVisible = !_confirmPasswordVisible,
+                  ),
                 ),
                 icon: Icon(
                   _confirmPasswordVisible
@@ -310,8 +318,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
             const SizedBox(height: 10),
             _TermsAgreement(
               accepted: _acceptedTerms,
-              onChanged: (value) =>
-                  setState(() => _acceptedTerms = value ?? false),
+              onChanged: AppTapGuard.protectValue(
+                (value) => setState(() => _acceptedTerms = value ?? false),
+              )!,
             ),
             const SizedBox(height: 18),
             PrimaryButton(
@@ -352,11 +361,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final strings = AppStrings.of(context);
     if (!_formKey.currentState!.validate()) return;
     setState(() => _busy = true);
     try {
       await AuthService.sendPasswordReset(_email.text);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('require_login_after_password_reset', true);
       if (!mounted) return;
       setState(() => _emailRequested = true);
     } on FirebaseNotReadyException {
@@ -382,7 +394,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               children: [
                 IconButton(
                   tooltip: strings.text('back'),
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: AppTapGuard.protect(
+                    () => Navigator.of(context).pop(),
+                  ),
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
                 const SizedBox(width: 4),
@@ -468,7 +482,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             if (_emailRequested) ...[
               const SizedBox(height: 10),
               TextButton(
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: AppTapGuard.protect(
+                  () => Navigator.of(context).pop(),
+                ),
                 child: Text(strings.text('backToSignIn')),
               ),
             ],
@@ -492,6 +508,7 @@ class _AccountScreenState extends State<AccountScreen> {
   bool _busy = false;
 
   Future<void> _signOut() async {
+    if (_busy) return;
     final strings = AppStrings.of(context);
     setState(() => _busy = true);
     try {
@@ -578,10 +595,7 @@ class _AuthPage extends StatelessWidget {
                     constraints: const BoxConstraints(maxWidth: 460),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const SizedBox(height: 20),
-                        child,
-                      ],
+                      children: [const SizedBox(height: 20), child],
                     ),
                   ),
                 ),
@@ -618,7 +632,7 @@ class _AccountPrompt extends StatelessWidget {
           ),
         ),
         TextButton(
-          onPressed: onPressed,
+          onPressed: AppTapGuard.protect(onPressed),
           style: TextButton.styleFrom(
             foregroundColor: AppTheme.teal,
             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -648,7 +662,7 @@ class _TermsAgreement extends StatelessWidget {
       children: [
         Checkbox(
           value: accepted,
-          onChanged: onChanged,
+          onChanged: AppTapGuard.protectValue(onChanged),
           activeColor: AppTheme.teal,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
         ),

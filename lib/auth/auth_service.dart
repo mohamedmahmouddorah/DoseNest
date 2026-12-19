@@ -21,6 +21,8 @@ class AuthService {
       password: password,
     );
     await credential.user?.updateDisplayName(name.trim());
+    // Refresh so displayName is available immediately on the returned user.
+    await credential.user?.reload();
     return credential;
   }
 

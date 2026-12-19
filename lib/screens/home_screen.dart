@@ -1,11 +1,22 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../api/api_models.dart';
+import '../api/dose_nest_api.dart';
 import '../localization/app_strings.dart';
+import '../screens/medicine_screen.dart';
+import '../screens/schedule_screen.dart';
 import '../theme/app_theme.dart';
+import '../utils/box_preferences.dart';
+import '../utils/app_tap_guard.dart';
+import '../utils/formatters.dart';
+import '../widgets/app_ui.dart';
 import '../widgets/auth_widgets.dart';
 
 /// Main app screen shown after sign-in (Design: endapp / screen 5).
+///
+/// Firebase is used only for the signed-in user. Box status, dose logs and
+/// intake confirmations come from the Dose Nest REST API.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     required this.user,
@@ -14,6 +25,7 @@ class HomeScreen extends StatefulWidget {
     required this.locale,
     required this.onThemeModeChanged,
     required this.onLocaleChanged,
+    this.api,
     super.key,
   });
 
@@ -24,12 +36,98 @@ class HomeScreen extends StatefulWidget {
   final Future<void> Function(ThemeMode mode) onThemeModeChanged;
   final Future<void> Function(Locale? locale) onLocaleChanged;
 
+  /// Injectable for widget tests. Defaults to the app-wide API singleton.
+  final DoseNestApi? api;
+
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
+typedef _DashboardData = ({
+  List<MedicineBox> boxes,
+  List<Assignment> assignments,
+  DeviceStatus device,
+  DoseLogPage logs,
+});
+
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
+  int _scheduleRevision = 0;
+  Map<int, String> _boxLabels = const <int, String>{};
+  final Set<int> _confirmingDoseIds = <int>{};
+  DoseNestApi get _api => widget.api ?? DoseNestApi.instance;
+
+  late Future<_DashboardData> _future = _load();
+
+  @override
+  void initState() {
+    super.initState();
+    BoxPreferences.loadLabels().then((labels) {
+      if (mounted) setState(() => _boxLabels = labels);
+    });
+  }
+
+  Future<_DashboardData> _load() async {
+    final results = await Future.wait<Object>(<Future<Object>>[
+      _api.getBoxes(),
+      _api.getDoseLogs(perPage: 50),
+      _api.getAssignments(),
+    ]);
+    final boxData =
+        results[0] as ({List<MedicineBox> boxes, DeviceStatus device});
+    return (
+      boxes: boxData.boxes,
+      assignments: results[2] as List<Assignment>,
+      device: boxData.device,
+      logs: results[1] as DoseLogPage,
+    );
+  }
+
+  void _refresh() {
+    setState(() {
+      _future = _load();
+    });
+  }
+
+  Future<void> _confirmDose(DoseLog log) async {
+    if (!_confirmingDoseIds.add(log.id)) return;
+    final strings = AppStrings.of(context);
+    try {
+      await _api.confirmDose(log.id);
+      if (!mounted) return;
+      showAppMessage(context, strings.text('saved'));
+      _refresh();
+    } catch (error) {
+      if (mounted) showApiError(context, error);
+    } finally {
+      _confirmingDoseIds.remove(log.id);
+    }
+  }
+
+  Future<void> _showDoseDetails(DoseLog log) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _DoseDetailsSheet(
+        log: log,
+        boxLabels: _boxLabels,
+        onConfirm: log.canConfirm
+            ? () {
+                Navigator.pop(context);
+                if (mounted) _confirmDose(log);
+              }
+            : null,
+      ),
+    );
+  }
+
+  void _onMedicineDataChanged() {
+    setState(() {
+      _scheduleRevision++;
+      _future = _load();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,8 +136,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final greetingName = (name != null && name.isNotEmpty)
         ? name.split(' ').first
         : strings.text('friend');
-    final displayName =
-        (name != null && name.isNotEmpty) ? name : strings.text('friend');
+    final displayName = (name != null && name.isNotEmpty)
+        ? name
+        : strings.text('friend');
 
     return Scaffold(
       body: SafeArea(
@@ -47,22 +146,17 @@ class _HomeScreenState extends State<HomeScreen> {
           index: _tabIndex,
           children: [
             _DashboardTab(
+              future: _future,
               greetingName: greetingName,
-              onAddMedicine: () =>
-                  showAppMessage(context, strings.text('comingSoon')),
-              onHistory: () =>
-                  showAppMessage(context, strings.text('comingSoon')),
+              boxLabels: _boxLabels,
+              onRefresh: _refresh,
+              onConfirm: _confirmDose,
+              onOpenDetails: _showDoseDetails,
+              onAddMedicine: () => setState(() => _tabIndex = 1),
+              onOpenSchedule: () => setState(() => _tabIndex = 2),
             ),
-            _PlaceholderTab(
-              icon: Icons.calendar_month_rounded,
-              title: strings.text('schedule'),
-              message: strings.text('comingSoon'),
-            ),
-            _PlaceholderTab(
-              icon: Icons.inventory_2_outlined,
-              title: strings.text('pillbox'),
-              message: strings.text('comingSoon'),
-            ),
+            MedicineScreen(api: _api, onDataChanged: _onMedicineDataChanged),
+            ScheduleScreen(key: ValueKey<int>(_scheduleRevision), api: _api),
             _ProfileTab(
               name: displayName,
               email: widget.user.email ?? '',
@@ -70,16 +164,16 @@ class _HomeScreenState extends State<HomeScreen> {
               locale: widget.locale,
               onThemeModeChanged: widget.onThemeModeChanged,
               onLocaleChanged: widget.onLocaleChanged,
-              onSignOut: () {
-                widget.onSignOut();
-              },
+              onSignOut: widget.onSignOut,
             ),
           ],
         ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
-        onDestinationSelected: (index) => setState(() => _tabIndex = index),
+        onDestinationSelected: AppTapGuard.protectValue(
+          (index) => setState(() => _tabIndex = index),
+        ),
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.home_outlined),
@@ -87,14 +181,14 @@ class _HomeScreenState extends State<HomeScreen> {
             label: strings.text('home'),
           ),
           NavigationDestination(
+            icon: const Icon(Icons.medication_outlined),
+            selectedIcon: const Icon(Icons.medication_rounded),
+            label: strings.text('medicines'),
+          ),
+          NavigationDestination(
             icon: const Icon(Icons.calendar_month_outlined),
             selectedIcon: const Icon(Icons.calendar_month_rounded),
             label: strings.text('schedule'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.inventory_2_outlined),
-            selectedIcon: const Icon(Icons.inventory_2_rounded),
-            label: strings.text('pillbox'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.person_outline_rounded),
@@ -109,127 +203,266 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _DashboardTab extends StatelessWidget {
   const _DashboardTab({
+    required this.future,
     required this.greetingName,
+    required this.boxLabels,
+    required this.onRefresh,
+    required this.onConfirm,
+    required this.onOpenDetails,
     required this.onAddMedicine,
-    required this.onHistory,
+    required this.onOpenSchedule,
   });
 
+  final Future<_DashboardData> future;
   final String greetingName;
+  final Map<int, String> boxLabels;
+  final VoidCallback onRefresh;
+  final Future<void> Function(DoseLog log) onConfirm;
+  final Future<void> Function(DoseLog log) onOpenDetails;
   final VoidCallback onAddMedicine;
-  final VoidCallback onHistory;
+  final VoidCallback onOpenSchedule;
 
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     final theme = Theme.of(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-      children: [
-        Row(
-          children: [
-            const BrandMark(size: 46, compact: true),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${strings.text('hello')}, $greetingName',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
+
+    return FutureBuilder<_DashboardData>(
+      future: future,
+      builder: (context, snapshot) {
+        final logs = snapshot.data?.logs.logs ?? const <DoseLog>[];
+        final upcoming =
+            logs
+                .where(
+                  (log) => log.status == 'pending' || log.status == 'opened',
+                )
+                .toList()
+              ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+        final history = logs.toList()
+          ..sort((a, b) => b.scheduledAt.compareTo(a.scheduledAt));
+
+        return AppStateView(
+          isLoading: snapshot.connectionState == ConnectionState.waiting,
+          error: snapshot.hasError ? snapshot.error : null,
+          isEmpty: false,
+          onRetry: onRefresh,
+          child: RefreshIndicator(
+            onRefresh: () async {
+              onRefresh();
+            },
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              children: [
+                Row(
+                  children: [
+                    const BrandMark(size: 46, compact: true),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${strings.text('hello')}, $greetingName',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            strings.text('homeSubtitle'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: AppColors.muted(context),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Text(
-                    strings.text('homeSubtitle'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: AppColors.muted(context),
+                    IconButton(
+                      onPressed: AppTapGuard.protect(onRefresh),
+                      icon: Icon(
+                        Icons.refresh_rounded,
+                        color: AppColors.foreground(context),
+                      ),
+                      tooltip: strings.text('retry'),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                _DeviceBadge(device: snapshot.data?.device),
+                const SizedBox(height: 16),
+                _NextDoseCard(
+                  log: upcoming.isEmpty ? null : upcoming.first,
+                  onConfirm: onConfirm,
+                ),
+                const SizedBox(height: 22),
+                _SectionHeader(title: strings.text('boxStatus')),
+                const SizedBox(height: 12),
+                ResponsiveGrid(
+                  children: [
+                    for (final box
+                        in snapshot.data?.boxes ?? const <MedicineBox>[])
+                      _BoxCard(
+                        box: box,
+                        assignments: (snapshot.data?.assignments ??
+                                const <Assignment>[])
+                            .where(
+                              (assignment) =>
+                                  assignment.boxId == box.id &&
+                                  assignment.isActive,
+                            )
+                            .toList(growable: false),
+                        label:
+                            boxLabels[box.boxNumber] ??
+                            '${strings.text('box')} ${box.boxNumber}',
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                _SectionHeader(title: strings.text('upcoming')),
+                const SizedBox(height: 12),
+                if (upcoming.isEmpty)
+                  _EmptyHint(text: strings.text('noDoses'))
+                else
+                  Column(
+                    children: [
+                      for (final log in upcoming)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: _DoseTile(
+                            log: log,
+                            boxLabel:
+                                boxLabels[log.boxNumber] ??
+                                '${strings.text('box')} ${log.boxNumber}',
+                            onTap: AppTapGuard.protect(
+                              () => onOpenDetails(log),
+                            )!,
+                            onConfirm: log.canConfirm
+                                ? () => onConfirm(log)
+                                : null,
+                          ),
+                        ),
+                    ],
                   ),
-                ],
-              ),
+                const SizedBox(height: 22),
+                _SectionHeader(title: strings.text('doseHistory')),
+                const SizedBox(height: 12),
+                if (history.isEmpty)
+                  _EmptyHint(text: strings.text('noDoses'))
+                else
+                  Column(
+                    children: [
+                      for (final log in history.take(10))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: _DoseTile(
+                            log: log,
+                            boxLabel:
+                                boxLabels[log.boxNumber] ??
+                                '${strings.text('box')} ${log.boxNumber}',
+                            onTap: AppTapGuard.protect(
+                              () => onOpenDetails(log),
+                            )!,
+                          ),
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 22),
+                _SectionHeader(title: strings.text('quickActions')),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _QuickAction(
+                        icon: Icons.add_circle_outline_rounded,
+                        label: strings.text('addMedicine'),
+                        onTap: AppTapGuard.protect(onAddMedicine)!,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _QuickAction(
+                        icon: Icons.calendar_month_outlined,
+                        label: strings.text('schedule'),
+                        onTap: AppTapGuard.protect(onOpenSchedule)!,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            IconButton(
-              onPressed: () => showAppMessage(context, strings.text('comingSoon')),
-              icon: Icon(
-                Icons.notifications_none_rounded,
-                color: AppColors.foreground(context),
-              ),
-              tooltip: strings.text('nextDose'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        _NextDoseCard(strings: strings),
-        const SizedBox(height: 20),
-        _SectionHeader(title: strings.text('todaySchedule')),
-        const SizedBox(height: 12),
-        _DoseTile(
-          name: strings.text('sampleMed1'),
-          time: '08:00 AM',
-          dose: strings.text('sampleDose1'),
-          status: _DoseStatus.done,
-        ),
-        const SizedBox(height: 10),
-        _DoseTile(
-          name: strings.text('sampleMed2'),
-          time: '02:00 PM',
-          dose: strings.text('sampleDose2'),
-          status: _DoseStatus.next,
-        ),
-        const SizedBox(height: 10),
-        _DoseTile(
-          name: strings.text('sampleMed3'),
-          time: '09:00 PM',
-          dose: strings.text('sampleDose3'),
-          status: _DoseStatus.upcoming,
-        ),
-        const SizedBox(height: 20),
-        _SectionHeader(title: strings.text('quickActions')),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: _QuickAction(
-                icon: Icons.add_circle_outline_rounded,
-                label: strings.text('addMedicine'),
-                onTap: onAddMedicine,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _QuickAction(
-                icon: Icons.history_rounded,
-                label: strings.text('history'),
-                onTap: onHistory,
-              ),
-            ),
-          ],
-        ),
-      ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _DeviceBadge extends StatelessWidget {
+  const _DeviceBadge({required this.device});
+
+  final DeviceStatus? device;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final online = device?.isOnline ?? false;
+    final color = online ? AppColors.success : AppColors.warning;
+    final label = online
+        ? strings.text('deviceOnline')
+        : strings.text('deviceOffline');
+
+    return AppCard(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            device == null || device!.lastSeenAt == null
+                ? '${strings.text('lastSeen')}: —'
+                : '${strings.text('lastSeen')}: '
+                      '${dateTimeLabel(context, device!.lastSeenAt)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.start,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: AppColors.muted(context)),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: StatusPill(label: label, color: color),
+          ),
+        ],
+      ),
     );
   }
 }
 
 class _NextDoseCard extends StatelessWidget {
-  const _NextDoseCard({required this.strings});
-  final AppStrings strings;
+  const _NextDoseCard({required this.log, required this.onConfirm});
+
+  final DoseLog? log;
+  final Future<void> Function(DoseLog log) onConfirm;
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final next = log;
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [AppColors.teal, Color(0xFF0C8F95)],
+          colors: [AppColors.teal, AppColors.aqua],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: AppColors.teal.withValues(alpha: .28),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            color: AppColors.teal.withValues(alpha: .22),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
@@ -239,53 +472,437 @@ class _NextDoseCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: .18),
+                  color: AppColors.white.withValues(alpha: .18),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
                   strings.text('nextDose'),
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.white,
                     fontWeight: FontWeight.w600,
                     fontSize: 12,
                   ),
                 ),
               ),
               const Spacer(),
-              const Icon(Icons.medication_rounded, color: Colors.white),
+              const Icon(Icons.medication_rounded, color: AppColors.white),
             ],
           ),
           const SizedBox(height: 16),
           Text(
-            strings.text('sampleMed2'),
+            next?.medicationName ?? strings.text('noDoses'),
             style: const TextStyle(
-              color: Colors.white,
-              fontSize: 24,
+              color: AppColors.white,
+              fontSize: 22,
               fontWeight: FontWeight.w800,
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            '${strings.text('sampleDose2')} • 02:00 PM',
+            next == null
+                ? strings.text('nextDoseHint')
+                : '${next.medicationDosage} • '
+                      '${dateTimeLabel(context, next.scheduledAt)}',
             style: TextStyle(
-              color: Colors.white.withValues(alpha: .9),
+              color: AppColors.white.withValues(alpha: .92),
               fontSize: 14,
             ),
           ),
-          const SizedBox(height: 16),
+          if (next != null && next.canConfirm) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: AppTapGuard.protect(() => onConfirm(next)),
+              icon: const Icon(
+                Icons.check_circle_outline_rounded,
+                color: AppColors.white,
+              ),
+              label: Text(
+                strings.text('confirmTaken'),
+                style: const TextStyle(color: AppColors.white),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: AppColors.white.withValues(alpha: .7)),
+              ),
+            ),
+          ] else if (next != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              strings.text('nextDoseHint'),
+              style: TextStyle(color: AppColors.white.withValues(alpha: .9)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BoxCard extends StatelessWidget {
+  const _BoxCard({
+    required this.box,
+    required this.assignments,
+    required this.label,
+  });
+
+  final MedicineBox box;
+  final List<Assignment> assignments;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final theme = Theme.of(context);
+    final medicationNames = assignments
+        .map((assignment) => assignment.medicationName)
+        .where((name) => name.trim().isNotEmpty)
+        .toSet()
+        .join(', ');
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           Row(
             children: [
-              Icon(Icons.access_time_rounded,
-                  size: 16, color: Colors.white.withValues(alpha: .9)),
-              const SizedBox(width: 6),
-              Text(
-                strings.text('nextDoseHint'),
-                style: TextStyle(color: Colors.white.withValues(alpha: .9)),
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppColors.teal.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Center(
+                  child: Text(
+                    '${box.boxNumber}',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: AppColors.teal,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      medicationNames.isEmpty
+                          ? strings.text('noAssignments')
+                          : medicationNames,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: AppColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              StatusPill(
+                label: _boxStatusLabel(strings, box.status),
+                color: _boxStatusColor(box.status),
               ),
             ],
+          ),
+          const SizedBox(height: 14),
+          Divider(height: 1, color: AppColors.border(context)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(
+                Icons.lock_outline_rounded,
+                size: 16,
+                color: AppColors.muted(context),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                lockLabel(strings, box.lockStatus),
+                style: theme.textTheme.bodySmall,
+              ),
+              const Spacer(),
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: _ledColor(context, box.ledStatus),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DoseTile extends StatelessWidget {
+  const _DoseTile({
+    required this.log,
+    required this.boxLabel,
+    required this.onTap,
+    this.onConfirm,
+  });
+
+  final DoseLog log;
+  final String boxLabel;
+  final VoidCallback onTap;
+  final VoidCallback? onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final theme = Theme.of(context);
+    final color = _statusColor(log.status);
+
+    return AppCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: InkWell(
+        onTap: AppTapGuard.protect(onTap),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 360;
+              final trailingWidth = narrow ? 88.0 : 112.0;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: .12),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(Icons.medication_rounded, color: color),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          log.medicationName.isEmpty
+                              ? strings.text('medicineName')
+                              : log.medicationName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          '${log.medicationDosage} • $boxLabel • '
+                          '${dateTimeLabel(context, log.scheduledAt)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: AppColors.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: trailingWidth,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: StatusPill(
+                            label: statusLabel(strings, log.status),
+                            color: color,
+                          ),
+                        ),
+                        if (onConfirm != null)
+                          TextButton(
+                            onPressed: AppTapGuard.protect(onConfirm),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(strings.text('confirmTaken')),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DoseDetailsSheet extends StatelessWidget {
+  const _DoseDetailsSheet({
+    required this.log,
+    required this.boxLabels,
+    required this.onConfirm,
+  });
+
+  final DoseLog log;
+  final Map<int, String> boxLabels;
+  final VoidCallback? onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final theme = Theme.of(context);
+    final color = _statusColor(log.status);
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 16,
+        bottom: MediaQuery.viewInsetsOf(context).bottom + 20,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.border(context),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      strings.text('doseDetails'),
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  StatusPill(
+                    label: statusLabel(strings, log.status),
+                    color: color,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              AppCard(
+                child: Column(
+                  children: [
+                    _DetailRow(
+                      label: strings.text('medicineName'),
+                      value: log.medicationName,
+                    ),
+                    _DetailRow(
+                      label: strings.text('dosage'),
+                      value: log.medicationDosage,
+                    ),
+                    _DetailRow(
+                      label: strings.text('box'),
+                      value:
+                          boxLabels[log.boxNumber] ??
+                          '${strings.text('box')} ${log.boxNumber}',
+                    ),
+                    _DetailRow(
+                      label: strings.text('scheduledAt'),
+                      value: dateTimeLabel(context, log.scheduledAt),
+                    ),
+                    _DetailRow(
+                      label: strings.text('openedAt'),
+                      value: dateTimeLabel(context, log.openedAt),
+                    ),
+                    _DetailRow(
+                      label: strings.text('confirmedAt'),
+                      value: dateTimeLabel(context, log.confirmedAt),
+                    ),
+                    if (log.notes != null && log.notes!.trim().isNotEmpty)
+                      _DetailRow(
+                        label: strings.text('notes'),
+                        value: log.notes!,
+                      ),
+                  ],
+                ),
+              ),
+              if (onConfirm != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  strings.text('confirmTakenHint'),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: AppColors.muted(context),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: AppTapGuard.protect(onConfirm),
+                  icon: const Icon(Icons.check_circle_outline_rounded),
+                  label: Text(strings.text('confirmTaken')),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(
+              label,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: AppColors.muted(context)),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),
@@ -301,95 +918,26 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text(
       title,
-      style: Theme.of(context)
-          .textTheme
-          .titleMedium
-          ?.copyWith(fontWeight: FontWeight.w800),
+      style: Theme.of(
+        context,
+      ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
     );
   }
 }
 
-enum _DoseStatus { done, next, upcoming }
-
-class _DoseTile extends StatelessWidget {
-  const _DoseTile({
-    required this.name,
-    required this.time,
-    required this.dose,
-    required this.status,
-  });
-
-  final String name;
-  final String time;
-  final String dose;
-  final _DoseStatus status;
+class _EmptyHint extends StatelessWidget {
+  const _EmptyHint({required this.text});
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    final strings = AppStrings.of(context);
-    final (label, color) = switch (status) {
-      _DoseStatus.done => (strings.text('done'), AppColors.success),
-      _DoseStatus.next => (strings.text('next'), AppColors.teal),
-      _DoseStatus.upcoming => (strings.text('upcoming'), AppColors.warning),
-    };
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.surface(context),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.border(context)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: .12),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(Icons.medication_rounded, color: color),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '$dose • $time',
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: AppColors.muted(context)),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: .12),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
+    return AppCard(
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: Theme.of(
+          context,
+        ).textTheme.bodySmall?.copyWith(color: AppColors.muted(context)),
       ),
     );
   }
@@ -412,7 +960,7 @@ class _QuickAction extends StatelessWidget {
       color: AppColors.surface(context),
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
-        onTap: onTap,
+        onTap: AppTapGuard.protect(onTap),
         borderRadius: BorderRadius.circular(18),
         child: Container(
           padding: const EdgeInsets.all(16),
@@ -427,10 +975,9 @@ class _QuickAction extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
             ],
@@ -441,49 +988,35 @@ class _QuickAction extends StatelessWidget {
   }
 }
 
-class _PlaceholderTab extends StatelessWidget {
-  const _PlaceholderTab({
-    required this.icon,
-    required this.title,
-    required this.message,
-  });
+Color _statusColor(String status) => switch (status) {
+  'confirmed' => AppColors.success,
+  'opened' => AppColors.teal,
+  'missed' => AppColors.error,
+  'failed' => AppColors.error,
+  _ => AppColors.warning,
+};
 
-  final IconData icon;
-  final String title;
-  final String message;
+Color _boxStatusColor(String status) => switch (status) {
+  'open' || 'due' => AppColors.warning,
+  'error' => AppColors.error,
+  _ => AppColors.success,
+};
 
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 56, color: AppColors.teal),
-            const SizedBox(height: 14),
-            Text(
-              title,
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.copyWith(color: AppColors.muted(context)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+String _boxStatusLabel(AppStrings strings, String status) => switch (status) {
+  'idle' => strings.text('boxIdle'),
+  'due' => strings.text('boxDue'),
+  'open' => strings.text('boxOpen'),
+  'error' => strings.text('boxError'),
+  _ => status,
+};
+
+Color _ledColor(BuildContext context, String led) => switch (led) {
+  'GREEN' => AppColors.success,
+  'RED' => AppColors.error,
+  'YELLOW' => AppColors.warning,
+  'BLUE' => AppColors.teal,
+  _ => AppColors.muted(context),
+};
 
 class _ProfileTab extends StatefulWidget {
   const _ProfileTab({
@@ -524,27 +1057,24 @@ class _ProfileTabState extends State<_ProfileTab> {
         Text(
           widget.name,
           textAlign: TextAlign.center,
-          style: Theme.of(context)
-              .textTheme
-              .headlineSmall
-              ?.copyWith(fontWeight: FontWeight.w800),
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 6),
         Text(
           widget.email,
           textAlign: TextAlign.center,
-          style: Theme.of(context)
-              .textTheme
-              .bodyMedium
-              ?.copyWith(color: AppColors.muted(context)),
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: AppColors.muted(context)),
         ),
         const SizedBox(height: 28),
         Text(
           strings.text('settings'),
-          style: Theme.of(context)
-              .textTheme
-              .titleMedium
-              ?.copyWith(fontWeight: FontWeight.w800),
+          style: Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 12),
         _SettingsCard(
@@ -556,31 +1086,45 @@ class _ProfileTabState extends State<_ProfileTab> {
                 label: strings.text('appearance'),
               ),
               const SizedBox(height: 10),
-              SegmentedButton<ThemeMode>(
-                segments: [
-                  ButtonSegment(
-                    value: ThemeMode.system,
-                    label: Text(strings.text('systemDefault')),
-                    icon: const Icon(Icons.phone_iphone_rounded),
-                  ),
-                  ButtonSegment(
-                    value: ThemeMode.light,
-                    label: Text(strings.text('light')),
-                    icon: const Icon(Icons.light_mode_rounded),
-                  ),
-                  ButtonSegment(
-                    value: ThemeMode.dark,
-                    label: Text(strings.text('dark')),
-                    icon: const Icon(Icons.dark_mode_rounded),
-                  ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final option
+                      in <({ThemeMode mode, String label, IconData icon})>[
+                        (
+                          mode: ThemeMode.system,
+                          label: strings.text('systemDefault'),
+                          icon: Icons.phone_iphone_rounded,
+                        ),
+                        (
+                          mode: ThemeMode.light,
+                          label: strings.text('light'),
+                          icon: Icons.light_mode_rounded,
+                        ),
+                        (
+                          mode: ThemeMode.dark,
+                          label: strings.text('dark'),
+                          icon: Icons.dark_mode_rounded,
+                        ),
+                      ])
+                    ChoiceChip(
+                      avatar: Icon(option.icon, size: 16),
+                      label: Text(
+                        option.label,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      selected: _themeMode == option.mode,
+                      onSelected: AppTapGuard.protectValue((selected) {
+                        if (!selected) return;
+                        setState(() => _themeMode = option.mode);
+                        widget.onThemeModeChanged(option.mode);
+                      }),
+                      visualDensity: VisualDensity.compact,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                 ],
-                selected: {_themeMode},
-                onSelectionChanged: (value) {
-                  final mode = value.first;
-                  setState(() => _themeMode = mode);
-                  widget.onThemeModeChanged(mode);
-                },
-                showSelectedIcon: false,
               ),
               const SizedBox(height: 18),
               _SettingLabel(
@@ -588,29 +1132,45 @@ class _ProfileTabState extends State<_ProfileTab> {
                 label: strings.text('languageLabel'),
               ),
               const SizedBox(height: 10),
-              SegmentedButton<String>(
-                segments: [
-                  ButtonSegment(
-                    value: 'system',
-                    label: Text(strings.text('systemDefault')),
-                    icon: const Icon(Icons.settings_suggest_rounded),
-                  ),
-                  ButtonSegment(
-                    value: 'en',
-                    label: Text(strings.text('english')),
-                  ),
-                  ButtonSegment(
-                    value: 'ar',
-                    label: Text(strings.text('arabic')),
-                  ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final option
+                      in <({String code, String label, IconData? icon})>[
+                        (
+                          code: 'system',
+                          label: strings.text('systemDefault'),
+                          icon: Icons.settings_suggest_rounded,
+                        ),
+                        (
+                          code: 'en',
+                          label: strings.text('english'),
+                          icon: null,
+                        ),
+                        (code: 'ar', label: strings.text('arabic'), icon: null),
+                      ])
+                    ChoiceChip(
+                      avatar: option.icon == null
+                          ? null
+                          : Icon(option.icon, size: 16),
+                      label: Text(
+                        option.label,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      selected: _localeCode == option.code,
+                      onSelected: AppTapGuard.protectValue((selected) {
+                        if (!selected) return;
+                        setState(() => _localeCode = option.code);
+                        widget.onLocaleChanged(
+                          option.code == 'system' ? null : Locale(option.code),
+                        );
+                      }),
+                      visualDensity: VisualDensity.compact,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                 ],
-                selected: {_localeCode},
-                onSelectionChanged: (value) {
-                  final code = value.first;
-                  setState(() => _localeCode = code);
-                  widget.onLocaleChanged(code == 'system' ? null : Locale(code));
-                },
-                showSelectedIcon: false,
               ),
             ],
           ),
@@ -619,7 +1179,7 @@ class _ProfileTabState extends State<_ProfileTab> {
         PrimaryButton(
           label: strings.text('signOut'),
           icon: Icons.logout_rounded,
-          onPressed: widget.onSignOut,
+          onPressed: AppTapGuard.protect(widget.onSignOut),
         ),
       ],
     );
@@ -657,10 +1217,9 @@ class _SettingLabel extends StatelessWidget {
         const SizedBox(width: 8),
         Text(
           label,
-          style: Theme.of(context)
-              .textTheme
-              .titleSmall
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
         ),
       ],
     );
