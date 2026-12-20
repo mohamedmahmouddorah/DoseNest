@@ -1,0 +1,169 @@
+import 'package:flutter/material.dart';
+
+import '../localization/app_strings.dart';
+import '../theme/app_theme.dart';
+import '../widgets/auth_widgets.dart';
+
+/// Third onboarding page: medication tracking overview.
+class TrackScreen extends StatelessWidget {
+  const TrackScreen({required this.onGetStarted, super.key});
+
+  final VoidCallback onGetStarted;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    return Scaffold(
+      body: AuthBackground(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 700;
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: constraints.maxHeight > 44
+                      ? constraints.maxHeight - 44
+                      : 0,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox(height: compact ? 20 : 36),
+                        _TrackArt(size: compact ? 140 : 168),
+                        const SizedBox(height: 28),
+                        Text(
+                          strings.text('trackTitle'),
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          strings.text('trackBody'),
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyLarge
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                                height: 1.5,
+                              ),
+                        ),
+                        SizedBox(height: compact ? 32 : 44),
+                        PrimaryButton(
+                          label: strings.text('continue'),
+                          onPressed: onGetStarted,
+                          icon: Icons.arrow_forward_rounded,
+                        ),
+                        const SizedBox(height: 24),
+                        const _PageDots(count: 3, active: 2),
+                        SizedBox(height: compact ? 16 : 28),
+                        Text(
+                          strings.text('tagline'),
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackArt extends StatelessWidget {
+  const _TrackArt({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: AppTheme.teal.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(size * .27),
+        border: Border.all(color: AppTheme.teal.withValues(alpha: .3)),
+        boxShadow: [
+          BoxShadow(
+            color: AppTheme.teal.withValues(alpha: .18),
+            blurRadius: size * .3,
+            spreadRadius: 2,
+          ),
+        ],
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Icon(
+            Icons.event_note_rounded,
+            size: size * .44,
+            color: AppTheme.aqua,
+          ),
+          Positioned(
+            right: size * .18,
+            bottom: size * .18,
+            child: Container(
+              width: size * .24,
+              height: size * .24,
+              decoration: BoxDecoration(
+                color: AppTheme.teal,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.5),
+              ),
+              child: Icon(
+                Icons.show_chart_rounded,
+                size: size * .14,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PageDots extends StatelessWidget {
+  const _PageDots({required this.count, required this.active});
+
+  final int count;
+  final int active;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = AppTheme.teal;
+    final off = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: List.generate(count, (index) {
+        final selected = index == active;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          margin: const EdgeInsets.symmetric(horizontal: 5),
+          width: selected ? 26 : 9,
+          height: 9,
+          decoration: BoxDecoration(
+            color: selected ? on : off.withValues(alpha: .35),
+            borderRadius: BorderRadius.circular(8),
+          ),
+        );
+      }),
+    );
+  }
+}
