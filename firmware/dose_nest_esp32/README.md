@@ -28,6 +28,8 @@ protocol. Firebase is not used on the board.
 - ACKs via `POST /api/device/commands/{id}/complete` immediately after opening.
 - Sends heartbeat every 25 seconds and box status on boot, on every state
   change, and every 60 seconds.
+- Reads the ultrasonic sensor every 300 ms and reports sensor availability,
+  hand detection, and distance with heartbeats and box status updates.
 - Uses a non-blocking state machine for the 8-second hand check and 10-second
   buzzer window, so polling/heartbeat keep running.
 - A dose found late is marked `missed` by the server; the board never opens a

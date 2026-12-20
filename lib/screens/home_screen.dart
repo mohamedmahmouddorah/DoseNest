@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,11 +52,13 @@ typedef _DashboardData = ({
   List<Assignment> assignments,
   DeviceStatus device,
   DoseLogPage logs,
+  DateTime lastUpdated,
 });
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
   int _scheduleRevision = 0;
+  Timer? _dashboardTimer;
   Map<int, String> _boxLabels = const <int, String>{};
   final Set<int> _confirmingDoseIds = <int>{};
   DoseNestApi get _api => widget.api ?? DoseNestApi.instance;
@@ -70,6 +74,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BoxPreferences.loadLabels().then((labels) {
       if (mounted) setState(() => _boxLabels = labels);
     });
+    _dashboardTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && _tabIndex == 0) _refresh();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptNotifications();
     });
@@ -77,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _dashboardTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -190,6 +198,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       assignments: assignments,
       device: boxData.device,
       logs: results[1] as DoseLogPage,
+      lastUpdated: DateTime.now(),
     );
   }
 
@@ -410,7 +419,29 @@ class _DashboardTab extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
-                _DeviceBadge(device: snapshot.data?.device),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.text('smartBoxDashboard'),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      strings.text('autoRefresh'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: AppColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _DeviceBadge(
+                  device: snapshot.data?.device,
+                  lastUpdated: snapshot.data?.lastUpdated,
+                ),
                 const SizedBox(height: 16),
                 _NextDoseCard(
                   log: upcoming.isEmpty ? null : upcoming.first,
@@ -421,21 +452,20 @@ class _DashboardTab extends StatelessWidget {
                 const SizedBox(height: 12),
                 ResponsiveGrid(
                   children: [
-                    for (final box
-                        in snapshot.data?.boxes ?? const <MedicineBox>[])
+                    for (var number = 1; number <= 3; number++)
                       _BoxCard(
-                        box: box,
+                        box: _boxForNumber(snapshot.data?.boxes, number),
                         assignments:
                             (snapshot.data?.assignments ?? const <Assignment>[])
                                 .where(
                                   (assignment) =>
-                                      assignment.boxId == box.id &&
+                                      assignment.boxNumber == number &&
                                       assignment.isActive,
                                 )
                                 .toList(growable: false),
                         label:
-                            boxLabels[box.boxNumber] ??
-                            '${strings.text('box')} ${box.boxNumber}',
+                            boxLabels[number] ??
+                            '${strings.text('box')} $number',
                       ),
                   ],
                 ),
@@ -520,9 +550,10 @@ class _DashboardTab extends StatelessWidget {
 }
 
 class _DeviceBadge extends StatelessWidget {
-  const _DeviceBadge({required this.device});
+  const _DeviceBadge({required this.device, this.lastUpdated});
 
   final DeviceStatus? device;
+  final DateTime? lastUpdated;
 
   @override
   Widget build(BuildContext context) {
@@ -538,22 +569,53 @@ class _DeviceBadge extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            device == null || device!.lastSeenAt == null
-                ? '${strings.text('lastSeen')}: —'
-                : '${strings.text('lastSeen')}: '
-                      '${dateTimeLabel(context, device!.lastSeenAt)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.start,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: AppColors.muted(context)),
+          Row(
+            children: [
+              Icon(Icons.router_rounded, size: 20, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.text('status'),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              StatusPill(label: label, color: color),
+            ],
           ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: StatusPill(label: label, color: color),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            children: [
+              Text(
+                '${strings.text('lastSeen')}: ${device?.lastSeenAt == null ? '—' : dateTimeLabel(context, device!.lastSeenAt)}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
+              ),
+              Text(
+                '${strings.text('lastUpdate')}: ${lastUpdated == null ? '—' : dateTimeLabel(context, lastUpdated)}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
+              ),
+              if (device?.firmwareVersion?.trim().isNotEmpty == true)
+                Text(
+                  '${strings.text('firmware')}: ${device!.firmwareVersion}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.muted(context),
+                  ),
+                ),
+              if (device?.uptimeSeconds != null)
+                Text(
+                  '${strings.text('uptime')}: ${_formatUptime(device!.uptimeSeconds!)}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.muted(context),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -765,8 +827,53 @@ class _BoxCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          _SensorStatusRow(
+            label: strings.text('handSensor'),
+            value: box.handSensorStatus ?? box.sensorStatus,
+          ),
+          const SizedBox(height: 8),
+          _SensorStatusRow(
+            label: strings.text('distanceSensor'),
+            value: box.distanceSensorStatus ?? box.sensorStatus,
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _SensorStatusRow extends StatelessWidget {
+  const _SensorStatusRow({required this.label, required this.value});
+
+  final String label;
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final normalized = value?.trim().toLowerCase();
+    final available =
+        normalized != null &&
+        normalized.isNotEmpty &&
+        normalized != 'unavailable' &&
+        normalized != 'offline';
+    final color = available ? AppColors.success : AppColors.muted(context);
+
+    return Row(
+      children: [
+        Icon(Icons.sensors_rounded, size: 16, color: color),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(label, style: Theme.of(context).textTheme.bodySmall),
+        ),
+        StatusPill(
+          label: available
+              ? strings.text('sensorAvailable')
+              : strings.text('sensorUnavailable'),
+          color: color,
+        ),
+      ],
     );
   }
 }
@@ -1139,6 +1246,29 @@ Color _ledColor(BuildContext context, String led) => switch (led) {
   'BLUE' => AppColors.teal,
   _ => AppColors.muted(context),
 };
+
+String _formatUptime(int seconds) {
+  final duration = Duration(seconds: seconds);
+  final days = duration.inDays;
+  final hours = duration.inHours.remainder(24);
+  final minutes = duration.inMinutes.remainder(60);
+  if (days > 0) return '${days}d ${hours}h';
+  if (duration.inHours > 0) return '${duration.inHours}h ${minutes}m';
+  return '${duration.inMinutes}m';
+}
+
+MedicineBox _boxForNumber(List<MedicineBox>? boxes, int number) {
+  for (final box in boxes ?? const <MedicineBox>[]) {
+    if (box.boxNumber == number) return box;
+  }
+  return MedicineBox(
+    id: 0,
+    boxNumber: number,
+    status: 'idle',
+    ledStatus: 'OFF',
+    lockStatus: 'LOCKED',
+  );
+}
 
 class _ProfileTab extends StatefulWidget {
   const _ProfileTab({

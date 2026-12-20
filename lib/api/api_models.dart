@@ -220,6 +220,9 @@ class MedicineBox {
     required this.status,
     required this.ledStatus,
     required this.lockStatus,
+    this.sensorStatus,
+    this.handSensorStatus,
+    this.distanceSensorStatus,
     this.activeAssignment,
   });
 
@@ -228,18 +231,42 @@ class MedicineBox {
   final String status;
   final String ledStatus;
   final String lockStatus;
+  final String? sensorStatus;
+  final String? handSensorStatus;
+  final String? distanceSensorStatus;
   final ActiveAssignment? activeAssignment;
 
-  factory MedicineBox.fromJson(Map<String, dynamic> json) => MedicineBox(
-        id: _asInt(json['id']),
-        boxNumber: _asInt(json['box_number']),
-        status: (json['status'] as String?) ?? 'idle',
-        ledStatus: (json['led_status'] as String?) ?? 'OFF',
-        lockStatus: (json['lock_status'] as String?) ?? 'LOCKED',
-        activeAssignment: json['active_assignment'] == null
-            ? null
-            : ActiveAssignment.fromJson(json['active_assignment'] as Map<String, dynamic>),
-      );
+  factory MedicineBox.fromJson(Map<String, dynamic> json) {
+    final sensors = json['sensors'] is Map<String, dynamic>
+        ? json['sensors'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+
+    String? sensorValue(String key) {
+      final value = json[key] ?? sensors[key];
+      if (value == null) return null;
+      final text = value.toString().trim();
+      return text.isEmpty ? null : text;
+    }
+
+    return MedicineBox(
+      id: _asInt(json['id']),
+      boxNumber: _asInt(json['box_number']),
+      status: (json['status'] as String?)?.trim().toLowerCase() ?? 'idle',
+      ledStatus: (json['led_status'] as String?)?.trim().toUpperCase() ?? 'OFF',
+      lockStatus: (json['lock_status'] as String?)?.trim().toUpperCase() ?? 'LOCKED',
+      sensorStatus: sensorValue('sensor_status'),
+      handSensorStatus: sensorValue('hand_sensor_status') ??
+          sensorValue('hand_sensor') ??
+          sensorValue('proximity_sensor_status'),
+      distanceSensorStatus: sensorValue('distance_sensor_status') ??
+          sensorValue('distance_sensor'),
+      activeAssignment: json['active_assignment'] == null
+          ? null
+          : ActiveAssignment.fromJson(
+              json['active_assignment'] as Map<String, dynamic>,
+            ),
+    );
+  }
 }
 
 class DeviceStatus {

@@ -10,6 +10,11 @@ void main() {
         'status': 'open',
         'led_status': 'GREEN',
         'lock_status': 'UNLOCKED',
+        'sensor_status': 'AVAILABLE',
+        'sensors': <String, dynamic>{
+          'hand_sensor_status': 'DETECTED',
+          'distance_sensor_status': 'OK',
+        },
         'active_assignment': <String, dynamic>{
           'id': 7,
           'medication_id': 3,
@@ -29,6 +34,9 @@ void main() {
 
       expect(box.boxNumber, 2);
       expect(box.lockStatus, 'UNLOCKED');
+      expect(box.sensorStatus, 'AVAILABLE');
+      expect(box.handSensorStatus, 'DETECTED');
+      expect(box.distanceSensorStatus, 'OK');
       expect(box.activeAssignment?.medicationName, 'Metformin');
       expect(device.isOnline, isTrue);
       expect(device.lastSeenAt, isNotNull);
@@ -83,10 +91,7 @@ void main() {
       expect(fromList.daysOfWeek, <int>[1, 3, 7]);
       expect(fromList.scheduledTime, '20:00');
       expect(fromString.daysOfWeek, <int>[2, 4, 6]);
-      expect(
-        fromList.copyWith(isActive: false).daysOfWeek,
-        <int>[1, 3, 7],
-      );
+      expect(fromList.copyWith(isActive: false).daysOfWeek, <int>[1, 3, 7]);
     });
 
     test('builds write payloads', () {
