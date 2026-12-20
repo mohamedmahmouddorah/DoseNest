@@ -261,7 +261,7 @@ const Map<String, String> _english = {
   'notNow': 'Not now',
   'notifications': 'Notifications',
   'notificationsHint':
-      'Get a reminder notification when it is time to take your medicine.',
+      'Get a reminder 1 minute before each dose and a follow-up after it if you have not confirmed taking it.',
   'remindersEnabled': 'Dose reminders',
   'remindersEnabledOn': 'Reminders are enabled.',
   'remindersEnabledOff': 'Reminders are turned off.',
@@ -275,8 +275,11 @@ const Map<String, String> _english = {
       'Notification permission was not granted. You can enable it from system settings.',
   'doseReminderTitle': 'Time for your medication',
   'doseReminderBody': 'It is time to take your dose.',
+  'doseReminderSoonTitle': 'Your dose is due in 1 minute',
+  'doseReminderOverdueTitle': 'You must take your medication now',
   'notificationPromptTitle': 'Enable dose reminders?',
-  'notificationPromptBody': 'Allow DoseNest to send dose reminders so you never miss a medication. You can enable notifications from phone settings.',
+  'notificationPromptBody':
+      'Allow DoseNest to send dose reminders so you never miss a medication. You can enable notifications from phone settings.',
   'allow': 'Allow',
   'later': 'Later',
 };
@@ -490,7 +493,8 @@ const Map<String, String> _arabic = {
   'enableReminders': 'تفعيل التذكيرات',
   'notNow': 'ليس الآن',
   'notifications': 'الإشعارات',
-  'notificationsHint': 'استلم إشعار تذكير عندما يحين موعد الدواء.',
+  'notificationsHint':
+      'استلم تذكيرًا قبل موعد الجرعة بدقيقة، وتذكيرًا إضافيًا بعد الموعد إذا لم تؤكد تناولها.',
   'remindersEnabled': 'تذكيرات الجرعات',
   'remindersEnabledOn': 'التذكيرات مفعلة.',
   'remindersEnabledOff': 'التذكيرات متوقفة.',
@@ -500,11 +504,15 @@ const Map<String, String> _arabic = {
   'testNotificationScheduled': 'سيظهر إشعار تجريبي بعد دقيقة واحدة.',
   'reminderTestTitle': 'تذكير DoseNest',
   'reminderTestBody': 'هكذا سيظهر إشعار التذكير بالجرعة.',
-  'notificationPermissionDenied': 'لم يتم منح إذن الإشعارات. يمكنك تفعيله من إعدادات النظام.',
+  'notificationPermissionDenied':
+      'لم يتم منح إذن الإشعارات. يمكنك تفعيله من إعدادات النظام.',
   'doseReminderTitle': 'حان موعد الدواء',
   'doseReminderBody': 'حان الآن موعد تناول الجرعة.',
+  'doseReminderSoonTitle': 'موعد الجرعة بعد دقيقة واحدة',
+  'doseReminderOverdueTitle': 'يجب تناول الدواء الآن',
   'notificationPromptTitle': 'تفعيل تذكيرات الجرعات؟',
-  'notificationPromptBody': 'اسمح لـ DoseNest بإرسال تذكيرات الجرعات حتى لا تفوّت موعد الدواء. يمكنك تفعيل الإشعارات من إعدادات الهاتف.',
+  'notificationPromptBody':
+      'اسمح لـ DoseNest بإرسال تذكيرات الجرعات حتى لا تفوّت موعد الدواء. يمكنك تفعيل الإشعارات من إعدادات الهاتف.',
   'allow': 'سماح',
   'later': 'لاحقًا',
 };

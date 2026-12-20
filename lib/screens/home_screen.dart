@@ -52,24 +52,50 @@ typedef _DashboardData = ({
   DoseLogPage logs,
 });
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
   int _scheduleRevision = 0;
   Map<int, String> _boxLabels = const <int, String>{};
   final Set<int> _confirmingDoseIds = <int>{};
   DoseNestApi get _api => widget.api ?? DoseNestApi.instance;
 
-  late Future<_DashboardData> _future = _load();
+  late Future<_DashboardData> _future;
+  AppStrings? _strings;
+  bool _loadStarted = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     BoxPreferences.loadLabels().then((labels) {
       if (mounted) setState(() => _boxLabels = labels);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptNotifications();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _loadStarted) {
+      _refresh();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _strings = AppStrings.of(context);
+    if (!_loadStarted) {
+      _loadStarted = true;
+      _future = _load();
+    }
   }
 
   Future<void> _maybePromptNotifications() async {
@@ -106,6 +132,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (granted) {
         await service.setEnabled(true);
         if (!mounted) return;
+        _refresh();
         await service.showTestNotification(strings);
       } else {
         // Open notification settings directly (no system permission dialog).
@@ -130,20 +157,29 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Best-effort sync so dose reminders stay scheduled (part 8).
     try {
-      final boxLabels = <int, String>{..._boxLabels};
+      final boxLabels = <int, String>{
+        ...await BoxPreferences.loadLabels(),
+        ..._boxLabels,
+      };
       for (final box in boxData.boxes) {
         boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
       }
       final assignmentById = {for (final a in assignments) a.id: a};
-      var title = 'Time for your medication';
-      if (mounted) {
-        title = AppStrings.of(context).text('doseReminderTitle');
-      }
+      final strings = _strings;
+      final beforeTitle =
+          strings?.text('doseReminderSoonTitle') ??
+          'Your dose is due in 1 minute';
+      final overdueTitle =
+          strings?.text('doseReminderOverdueTitle') ??
+          'You must take your medication now';
       await NotificationService.instance.syncSchedules(
         schedules: schedules,
         assignmentsById: assignmentById,
         boxLabels: boxLabels,
-        title: title,
+        beforeTitle: beforeTitle,
+        overdueTitle: overdueTitle,
+        doseLogs: (results[1] as DoseLogPage).logs,
+        boxes: boxData.boxes,
       );
     } catch (_) {
       // Never block dashboard loading on notification scheduling.
@@ -168,6 +204,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final strings = AppStrings.of(context);
     try {
       await _api.confirmDose(log.id);
+      final scheduleId = log.scheduleId;
+      if (scheduleId != null) {
+        try {
+          await NotificationService.instance.cancelOverdueReminder(
+            scheduleId: scheduleId,
+            scheduledAt: log.scheduledAt,
+          );
+        } catch (_) {
+          // A later sync also skips confirmed overdue reminders.
+        }
+      }
       if (!mounted) return;
       showAppMessage(context, strings.text('saved'));
       _refresh();
@@ -239,6 +286,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onThemeModeChanged: widget.onThemeModeChanged,
               onLocaleChanged: widget.onLocaleChanged,
               onSignOut: widget.onSignOut,
+              onRemindersChanged: _refresh,
             ),
           ],
         ),
@@ -377,14 +425,14 @@ class _DashboardTab extends StatelessWidget {
                         in snapshot.data?.boxes ?? const <MedicineBox>[])
                       _BoxCard(
                         box: box,
-                        assignments: (snapshot.data?.assignments ??
-                                const <Assignment>[])
-                            .where(
-                              (assignment) =>
-                                  assignment.boxId == box.id &&
-                                  assignment.isActive,
-                            )
-                            .toList(growable: false),
+                        assignments:
+                            (snapshot.data?.assignments ?? const <Assignment>[])
+                                .where(
+                                  (assignment) =>
+                                      assignment.boxId == box.id &&
+                                      assignment.isActive,
+                                )
+                                .toList(growable: false),
                         label:
                             boxLabels[box.boxNumber] ??
                             '${strings.text('box')} ${box.boxNumber}',
@@ -1101,6 +1149,7 @@ class _ProfileTab extends StatefulWidget {
     required this.onThemeModeChanged,
     required this.onLocaleChanged,
     required this.onSignOut,
+    required this.onRemindersChanged,
   });
 
   final String name;
@@ -1110,13 +1159,13 @@ class _ProfileTab extends StatefulWidget {
   final Future<void> Function(ThemeMode mode) onThemeModeChanged;
   final Future<void> Function(Locale? locale) onLocaleChanged;
   final VoidCallback onSignOut;
+  final VoidCallback onRemindersChanged;
 
   @override
   State<_ProfileTab> createState() => _ProfileTabState();
 }
 
-class _ProfileTabState extends State<_ProfileTab>
-    with WidgetsBindingObserver {
+class _ProfileTabState extends State<_ProfileTab> with WidgetsBindingObserver {
   late ThemeMode _themeMode = widget.themeMode;
   late String _localeCode = widget.locale?.languageCode ?? 'system';
   bool _notificationsEnabled = false;
@@ -1162,13 +1211,19 @@ class _ProfileTabState extends State<_ProfileTab>
         final granted = await service.areNotificationsAllowed();
         if (granted) {
           await service.setEnabled(true);
-          if (mounted) setState(() => _notificationsEnabled = true);
+          if (mounted) {
+            setState(() => _notificationsEnabled = true);
+            widget.onRemindersChanged();
+          }
         } else {
           // Permission not granted: open notification settings directly.
           await service.openNotificationSettings();
           if (mounted) {
             setState(() => _notificationsEnabled = false);
-            showAppMessage(context, strings.text('notificationPermissionDenied'));
+            showAppMessage(
+              context,
+              strings.text('notificationPermissionDenied'),
+            );
           }
         }
       } else {
@@ -1198,7 +1253,10 @@ class _ProfileTabState extends State<_ProfileTab>
         return;
       }
       await service.setEnabled(true);
-      if (mounted) setState(() => _notificationsEnabled = true);
+      if (mounted) {
+        setState(() => _notificationsEnabled = true);
+        widget.onRemindersChanged();
+      }
       await service.showTestNotification(strings);
       if (mounted) {
         showAppMessage(context, strings.text('testNotificationSent'));
@@ -1208,7 +1266,6 @@ class _ProfileTabState extends State<_ProfileTab>
       _refreshNotificationState();
     }
   }
-
 
   @override
   Widget build(BuildContext context) {
@@ -1352,10 +1409,9 @@ class _ProfileTabState extends State<_ProfileTab>
               const SizedBox(height: 6),
               Text(
                 strings.text('notificationsHint'),
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: AppColors.muted(context)),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
               ),
               const SizedBox(height: 8),
               SwitchListTile.adaptive(

@@ -32,7 +32,9 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   List<Assignment> _assignments = const <Assignment>[];
   final Set<int> _updatingScheduleIds = <int>{};
   Map<int, String> _boxLabels = const <int, String>{};
-  late Future<_ScheduleData> _future = _load();
+  late Future<_ScheduleData> _future;
+  AppStrings? _strings;
+  bool _loadStarted = false;
 
   @override
   void initState() {
@@ -42,34 +44,55 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     });
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _strings = AppStrings.of(context);
+    if (!_loadStarted) {
+      _loadStarted = true;
+      _future = _load();
+    }
+  }
+
   Future<_ScheduleData> _load() async {
     final results = await Future.wait<Object>(<Future<Object>>[
       _api.getAssignments(),
       _api.getSchedules(),
       _api.getBoxes(),
+      _api.getDoseLogs(perPage: 100),
     ]);
     final assignments = results[0] as List<Assignment>;
     final schedules = results[1] as List<Schedule>;
     final boxData =
         results[2] as ({List<MedicineBox> boxes, DeviceStatus device});
+    final logsPage = results[3] as DoseLogPage;
     _assignments = assignments;
 
     // Keep local dose reminders in sync with the latest schedules (part 8).
-    final boxLabels = <int, String>{..._boxLabels};
+    final boxLabels = <int, String>{
+      ...await BoxPreferences.loadLabels(),
+      ..._boxLabels,
+    };
     for (final box in boxData.boxes) {
       boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
     }
     final assignmentById = {for (final a in assignments) a.id: a};
     try {
-      var title = 'Time for your medication';
-      if (mounted) {
-        title = AppStrings.of(context).text('doseReminderTitle');
-      }
+      final strings = _strings;
+      final beforeTitle =
+          strings?.text('doseReminderSoonTitle') ??
+          'Your dose is due in 1 minute';
+      final overdueTitle =
+          strings?.text('doseReminderOverdueTitle') ??
+          'You must take your medication now';
       await NotificationService.instance.syncSchedules(
         schedules: schedules,
         assignmentsById: assignmentById,
         boxLabels: boxLabels,
-        title: title,
+        beforeTitle: beforeTitle,
+        overdueTitle: overdueTitle,
+        doseLogs: logsPage.logs,
+        boxes: boxData.boxes,
       );
     } catch (_) {
       // Notification scheduling must not break schedule display.

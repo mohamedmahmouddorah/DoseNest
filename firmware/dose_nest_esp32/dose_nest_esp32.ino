@@ -366,6 +366,8 @@ void pollNextCommand() {
   beginDoseSession(commandId, boxNumber);
   const bool opened = openBox(boxNumber);
   if (!opened) {
+    stopBuzzer();
+    session.active = false;
     setLed(boxNumber - 1, false, true);
     lockState[boxNumber - 1] = "ERROR";
     sendBoxStatus();

@@ -33,6 +33,28 @@ protocol. Firebase is not used on the board.
 - A dose found late is marked `missed` by the server; the board never opens a
   box without a command.
 
+## Timing with the app reminders
+
+The API generates the `OPEN` command at the scheduled dose time `T` (when the
+board polls within the 5-minute grace window), so the box opens at `T`. The
+Flutter app schedules its local reminders against the same `Africa/Cairo`
+schedule time:
+
+- `T - 1 minute`: reminder before the dose time (always).
+- `T`: board receives `OPEN` and the box opens with the green LED.
+- `T + 1 minute`: follow-up reminder if the dose is still not confirmed as
+  taken in the app. Confirming the dose cancels this follow-up.
+
+The API deliberately separates hardware `opened` from patient `confirmed`, and
+device-scope keys cannot call the confirmation endpoint. The board therefore
+keeps its hand-sensor check and buzzer local: it reports the command as
+`executed` (dose log `opened`) and closes or alerts the box, while the patient
+still confirms intake in the app so the follow-up reminder is cancelled.
+
+The standalone sketch that runs the three boxes sequentially from `setup()`
+is only for wiring/hardware verification. Flash this REST firmware for normal
+use with the app, and make sure `DEVICE_API_KEY` is the device-scope key.
+
 ## Pin map
 
 | Function | Pins |

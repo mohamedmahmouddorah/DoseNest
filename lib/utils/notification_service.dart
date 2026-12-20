@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+import 'dart:async';
+import 'dart:io';
 
 import 'package:app_settings/app_settings.dart';
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../api/api_models.dart';
 import '../localization/app_strings.dart';
+import 'dose_reminder_planner.dart';
 
 /// Local dose reminders (parts 8/9).
 ///
@@ -30,6 +32,22 @@ class NotificationService {
 
   bool _initialized = false;
   bool _timeZoneReady = false;
+  Future<void> _queue = Future<void>.value();
+  String? _lastSyncKey;
+  int _lastSyncCount = 0;
+  DateTime? _lastSyncAt;
+
+  Future<T> _serialized<T>(Future<T> Function() operation) {
+    final completer = Completer<T>();
+    _queue = _queue.then((_) async {
+      try {
+        completer.complete(await operation());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
 
   bool get supportsScheduling =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
@@ -63,8 +81,10 @@ class NotificationService {
   }
 
   Future<void> _configureAndroidChannel() async {
-    final android = _plugin.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
     if (android == null) return;
     const channel = AndroidNotificationChannel(
       channelId,
@@ -105,21 +125,27 @@ class NotificationService {
     try {
       await init();
       if (defaultTargetPlatform == TargetPlatform.android) {
-        final android = _plugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
+        final android = _plugin
+            .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
         final enabled = await android?.areNotificationsEnabled();
         // null means unknown/unsupported here; don't block sending on old devices.
         return enabled ?? true;
       }
       if (defaultTargetPlatform == TargetPlatform.iOS) {
-        final ios = _plugin.resolvePlatformSpecificImplementation<
-            IOSFlutterLocalNotificationsPlugin>();
+        final ios = _plugin
+            .resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
         final options = await ios?.checkPermissions();
         return options?.isEnabled ?? false;
       }
       if (defaultTargetPlatform == TargetPlatform.macOS) {
-        final mac = _plugin.resolvePlatformSpecificImplementation<
-            MacOSFlutterLocalNotificationsPlugin>();
+        final mac = _plugin
+            .resolvePlatformSpecificImplementation<
+              MacOSFlutterLocalNotificationsPlugin
+            >();
         final options = await mac?.checkPermissions();
         return options?.isEnabled ?? false;
       }
@@ -130,16 +156,19 @@ class NotificationService {
     }
   }
 
-  Future<void> setEnabled(bool value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_enabledKey, value);
-    } catch (_) {
-      // Ignore preference persistence failures.
-    }
-    if (!value) {
-      await cancelAll();
-    }
+  Future<void> setEnabled(bool value) {
+    return _serialized(() async {
+      _lastSyncKey = null;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_enabledKey, value);
+      } catch (_) {
+        // Ignore preference persistence failures.
+      }
+      if (!value) {
+        await cancelAll();
+      }
+    });
   }
 
   Future<void> openNotificationSettings() async {
@@ -159,8 +188,10 @@ class NotificationService {
     await init();
 
     if (defaultTargetPlatform == TargetPlatform.android) {
-      final android = _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       final granted = await android?.requestNotificationsPermission();
       // Exact alarms may be denied separately; scheduling falls back to inexact.
       await android?.requestExactAlarmsPermission();
@@ -168,16 +199,28 @@ class NotificationService {
     }
 
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final ios = _plugin.resolvePlatformSpecificImplementation<
-          IOSFlutterLocalNotificationsPlugin>();
-      return await ios?.requestPermissions(alert: true, badge: true, sound: true) ??
+      final ios = _plugin
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >();
+      return await ios?.requestPermissions(
+            alert: true,
+            badge: true,
+            sound: true,
+          ) ??
           false;
     }
 
     if (defaultTargetPlatform == TargetPlatform.macOS) {
-      final mac = _plugin.resolvePlatformSpecificImplementation<
-          MacOSFlutterLocalNotificationsPlugin>();
-      return await mac?.requestPermissions(alert: true, badge: true, sound: true) ??
+      final mac = _plugin
+          .resolvePlatformSpecificImplementation<
+            MacOSFlutterLocalNotificationsPlugin
+          >();
+      return await mac?.requestPermissions(
+            alert: true,
+            badge: true,
+            sound: true,
+          ) ??
           false;
     }
 
@@ -229,7 +272,6 @@ class NotificationService {
     );
   }
 
-
   Future<void> showDoseNow({
     required String medicineName,
     required String dosage,
@@ -238,7 +280,8 @@ class NotificationService {
     if (kIsWeb || !await isEnabled()) return;
     await init();
     if (!_initialized) return;
-    final body = '$medicineName${dosage.isEmpty ? '' : ' • $dosage'}\n$boxLabel';
+    final body =
+        '$medicineName${dosage.isEmpty ? '' : ' • $dosage'}\n$boxLabel';
     const title = 'DoseNest';
     await _plugin.show(
       id: DateTime.now().millisecondsSinceEpoch.remainder(100000000),
@@ -254,90 +297,268 @@ class NotificationService {
     await _plugin.cancelAll();
   }
 
-  /// Schedules weekly reminders for the given schedules.
+  tz.Location _scheduleLocation() {
+    try {
+      return tz.getLocation(DoseReminderPlanner.scheduleTimeZone);
+    } catch (_) {
+      return tz.local;
+    }
+  }
+
+  Future<AndroidScheduleMode> _resolveAndroidScheduleMode() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return AndroidScheduleMode.inexactAllowWhileIdle;
+    }
+    try {
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      final exact = await android?.canScheduleExactNotifications();
+      if (exact ?? false) {
+        return AndroidScheduleMode.exactAllowWhileIdle;
+      }
+    } catch (_) {
+      // Fall through to inexact scheduling.
+    }
+    return AndroidScheduleMode.inexactAllowWhileIdle;
+  }
+
+  Future<void> _scheduleZoned({
+    required int id,
+    required tz.TZDateTime scheduledDate,
+    required NotificationDetails notificationDetails,
+    required String title,
+    required String body,
+    required String payload,
+  }) async {
+    final preferred = await _resolveAndroidScheduleMode();
+    try {
+      await _plugin.zonedSchedule(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: scheduledDate,
+        notificationDetails: notificationDetails,
+        androidScheduleMode: preferred,
+        payload: payload,
+      );
+    } catch (_) {
+      if (preferred == AndroidScheduleMode.inexactAllowWhileIdle) rethrow;
+      // Exact alarms may be revoked between the check and the schedule call.
+      await _plugin.zonedSchedule(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: scheduledDate,
+        notificationDetails: notificationDetails,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        payload: payload,
+      );
+    }
+  }
+
+  /// Schedules dose reminders aligned with the ESP32 board:
   ///
-  /// Each schedule produces one notification per selected weekday. IDs are
-  /// deterministic so rescheduling replaces previous reminders.
+  /// * one minute before each scheduled dose time (always), and
+  /// * one minute after it, cancelled when the dose is confirmed in the app or
+  ///   detected as taken by the IoT board (box opened then closed/locked).
+  ///
+  /// Reminders are planned in `Africa/Cairo`, the same timezone the API uses
+  /// to generate board commands, for a rolling horizon. Rescheduling replaces
+  /// only pending reminders, so an already displayed reminder stays visible.
   Future<int> syncSchedules({
     required List<Schedule> schedules,
     required Map<int, Assignment> assignmentsById,
     required Map<int, String> boxLabels,
-    required String title,
+    required String beforeTitle,
+    required String overdueTitle,
+    List<DoseLog> doseLogs = const <DoseLog>[],
+    List<MedicineBox> boxes = const <MedicineBox>[],
+  }) {
+    return _serialized(
+      () => _syncSchedulesNow(
+        schedules: schedules,
+        assignmentsById: assignmentsById,
+        boxLabels: boxLabels,
+        beforeTitle: beforeTitle,
+        overdueTitle: overdueTitle,
+        doseLogs: doseLogs,
+        boxes: boxes,
+      ),
+    );
+  }
+
+  Future<int> _syncSchedulesNow({
+    required List<Schedule> schedules,
+    required Map<int, Assignment> assignmentsById,
+    required Map<int, String> boxLabels,
+    required String beforeTitle,
+    required String overdueTitle,
+    required List<DoseLog> doseLogs,
+    required List<MedicineBox> boxes,
   }) async {
     if (!supportsScheduling) return 0;
     await init();
     if (!_initialized) return 0;
     if (!await isEnabled()) {
+      _lastSyncKey = null;
       await cancelAll();
       return 0;
     }
 
+    final syncKey = _buildSyncKey(
+      schedules: schedules,
+      assignmentsById: assignmentsById,
+      boxLabels: boxLabels,
+      doseLogs: doseLogs,
+      boxes: boxes,
+      beforeTitle: beforeTitle,
+      overdueTitle: overdueTitle,
+    );
+    final lastSyncAt = _lastSyncAt;
+    if (syncKey == _lastSyncKey &&
+        lastSyncAt != null &&
+        DateTime.now().difference(lastSyncAt) < const Duration(minutes: 30)) {
+      return _lastSyncCount;
+    }
+
     await _ensureTimeZone();
-    await _plugin.cancelAll();
+    final location = _scheduleLocation();
+    final now = tz.TZDateTime.now(location);
+    final reminders = DoseReminderPlanner.plan(
+      schedules: schedules,
+      assignmentsById: assignmentsById,
+      boxLabels: boxLabels,
+      doseLogs: doseLogs,
+      now: now,
+      location: location,
+      boxesByNumber: {for (final box in boxes) box.boxNumber: box},
+    );
+
+    try {
+      await _plugin.cancelAllPendingNotifications();
+    } catch (_) {
+      // Older/simpler platforms may not expose pending-only cancellation.
+    }
 
     var scheduledCount = 0;
-    for (final schedule in schedules) {
-      if (!schedule.isActive) continue;
-      final assignment = assignmentsById[schedule.assignmentId];
-      if (assignment == null || !assignment.isActive) continue;
-
-      final parts = schedule.scheduledTime.split(':');
-      if (parts.length < 2) continue;
-      final hour = int.tryParse(parts[0]);
-      final minute = int.tryParse(parts[1]);
-      if (hour == null || minute == null) continue;
-
-      final medicineName = assignment.medicationName.isEmpty
-          ? 'Medicine'
-          : assignment.medicationName;
-      final dosage = assignment.medicationDosage;
-      final boxLabel =
-          boxLabels[assignment.boxNumber] ?? 'Box ${assignment.boxNumber}';
-      final body =
-          '$medicineName${dosage.isEmpty ? '' : ' • $dosage'}\n$boxLabel • ${schedule.scheduledTime}';
-
-      for (final day in schedule.daysOfWeek.toSet()) {
-        if (day < 1 || day > 7) continue;
-        final id = _notificationId(schedule.id, day);
-        final next = _nextForWeekday(day, hour, minute);
-        try {
-          await _plugin.zonedSchedule(
-            id: id,
-            title: title,
-            body: body,
-            scheduledDate: next,
-            notificationDetails: _doseDetails(title: title, body: body),
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-            matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
-            payload: 'schedule:${schedule.id}:$day',
-          );
-          scheduledCount++;
-        } catch (_) {
-          // Ignore invalid/denied schedule requests; the rest still register.
-        }
+    for (final reminder in reminders) {
+      final title = reminder.kind == DoseReminderKind.before
+          ? beforeTitle
+          : overdueTitle;
+      final body = reminder.body;
+      final payload = reminder.kind == DoseReminderKind.before
+          ? 'schedule:${reminder.scheduleId}:before'
+          : 'schedule:${reminder.scheduleId}:overdue';
+      try {
+        await _scheduleZoned(
+          id: reminder.id,
+          scheduledDate: reminder.time,
+          title: title,
+          body: body,
+          notificationDetails: _doseDetails(title: title, body: body),
+          payload: payload,
+        );
+        scheduledCount++;
+      } catch (_) {
+        // Ignore invalid/denied schedule requests; the rest still register.
       }
     }
+    _lastSyncKey = syncKey;
+    _lastSyncCount = scheduledCount;
+    _lastSyncAt = DateTime.now();
     return scheduledCount;
   }
 
-  int _notificationId(int scheduleId, int dayOfWeek) {
-    // Stable positive 32-bit id.
-    return ((scheduleId.abs() % 100000) * 10) + dayOfWeek;
+  String _buildSyncKey({
+    required List<Schedule> schedules,
+    required Map<int, Assignment> assignmentsById,
+    required Map<int, String> boxLabels,
+    required List<DoseLog> doseLogs,
+    required List<MedicineBox> boxes,
+    required String beforeTitle,
+    required String overdueTitle,
+  }) {
+    final buffer = StringBuffer()
+      ..write(beforeTitle)
+      ..write('|')
+      ..write(overdueTitle)
+      ..write('|');
+    final sortedSchedules = [...schedules]
+      ..sort((a, b) => a.id.compareTo(b.id));
+    for (final schedule in sortedSchedules) {
+      final days = [...schedule.daysOfWeek]..sort();
+      buffer.write(
+        'S${schedule.id},${schedule.assignmentId},${schedule.scheduledTime},'
+        '${days.join(':')},${schedule.isActive};',
+      );
+    }
+    final assignmentIds = assignmentsById.keys.toList()..sort();
+    for (final id in assignmentIds) {
+      final a = assignmentsById[id]!;
+      buffer.write(
+        'A${a.id},${a.boxNumber},${a.startDate},${a.endDate},'
+        '${a.isActive},${a.medicationName},${a.medicationDosage};',
+      );
+    }
+    final labelNumbers = boxLabels.keys.toList()..sort();
+    for (final number in labelNumbers) {
+      buffer.write('B$number=${boxLabels[number]};');
+    }
+    final sortedBoxes = [...boxes]
+      ..sort((a, b) => a.boxNumber.compareTo(b.boxNumber));
+    for (final box in sortedBoxes) {
+      buffer.write(
+        'BX${box.boxNumber},${box.lockStatus},${box.ledStatus},${box.status};',
+      );
+    }
+    final relevant =
+        doseLogs
+            .where(
+              (log) =>
+                  log.status == 'confirmed' ||
+                  log.status == 'opened' ||
+                  log.status == 'pending',
+            )
+            .toList()
+          ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+    for (final log in relevant) {
+      buffer.write(
+        'L${log.scheduleId}@${log.scheduledAt.toUtc().millisecondsSinceEpoch}=${log.status}/${log.boxNumber};',
+      );
+    }
+    return buffer.toString();
   }
 
-  tz.TZDateTime _nextForWeekday(int weekday, int hour, int minute) {
-    final now = tz.TZDateTime.now(tz.local);
-    var scheduled = tz.TZDateTime(
-      tz.local,
-      now.year,
-      now.month,
-      now.day,
-      hour,
-      minute,
-    );
-    while (scheduled.weekday != weekday || !scheduled.isAfter(now)) {
-      scheduled = scheduled.add(const Duration(days: 1));
-    }
-    return scheduled;
+  /// Cancels the one-minute-after reminder for a dose that was taken.
+  ///
+  /// Used after explicit app confirmation. IoT-detected intake is handled by
+  /// the next schedule sync, which reads box/lock state reported by the board.
+  Future<void> cancelOverdueReminder({
+    required int scheduleId,
+    required DateTime scheduledAt,
+  }) {
+    return _serialized(() async {
+      if (!supportsScheduling) return;
+      await init();
+      if (!_initialized) return;
+      await _ensureTimeZone();
+      final location = _scheduleLocation();
+      final occurrence = tz.TZDateTime.from(scheduledAt.toUtc(), location);
+      final id = DoseReminderPlanner.occurrenceId(
+        scheduleId,
+        occurrence.year,
+        occurrence.month,
+        occurrence.day,
+        DoseReminderKind.overdue,
+      );
+      try {
+        await _plugin.cancel(id: id);
+      } catch (_) {
+        // Cancellation is best-effort; the next sync skips confirmed doses.
+      }
+      _lastSyncKey = null;
+    });
   }
 }
