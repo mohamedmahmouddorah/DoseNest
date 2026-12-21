@@ -321,6 +321,16 @@ class DoseLog {
 
   bool get canConfirm => status == 'opened' || status == 'pending';
 
+  /// Drawer movement alone does not prove that the medicine was taken.
+  bool get isTaken =>
+      status == 'confirmed' || status == 'taken' || status == 'late';
+
+  bool get isMissed => status == 'missed' || status == 'unconfirmed';
+
+  bool get isLate =>
+      status == 'late' ||
+      (isTaken && confirmedAt?.isAfter(scheduledAt) == true);
+
   factory DoseLog.fromJson(Map<String, dynamic> json) => DoseLog(
         id: _asInt(json['id']),
         boxNumber: _asInt(json['box_number']),
@@ -328,7 +338,7 @@ class DoseLog {
         medicationDosage: (json['medication_dosage'] as String?) ?? '',
         scheduledAt:
             _asDate(json['scheduled_at']) ?? DateTime.fromMillisecondsSinceEpoch(0),
-        status: (json['status'] as String?) ?? 'pending',
+        status: (json['status'] as String?)?.trim().toLowerCase() ?? 'pending',
         scheduleId: json['schedule_id'] == null ? null : _asInt(json['schedule_id']),
         medicationId:
             json['medication_id'] == null ? null : _asInt(json['medication_id']),

@@ -4,7 +4,7 @@ import '../api/api_models.dart';
 
 /// What a planned local reminder means.
 ///
-/// * [before]   fires one minute before the scheduled dose time.
+/// * [before]   fires five minutes before the scheduled dose time.
 /// * [overdue]  fires one minute after the scheduled dose time and is skipped
 ///   for occurrences the patient already confirmed as taken.
 enum DoseReminderKind { before, overdue }
@@ -46,7 +46,7 @@ class DoseReminderPlanner {
   static const int defaultHorizonDays = 30;
   static const int defaultMaxPerKind = 200;
 
-  static const Duration beforeOffset = Duration(minutes: 1);
+  static const Duration beforeOffset = Duration(minutes: 5);
   static const Duration overdueOffset = Duration(minutes: 1);
 
   /// Deterministic 32-bit notification id for one occurrence.
@@ -76,7 +76,7 @@ class DoseReminderPlanner {
   /// Builds the upcoming reminders for all active schedules.
   ///
   /// Confirmed/taken dose logs cancel only the overdue reminder of their
-  /// matching occurrence; the one-minute-before reminder is always planned.
+  /// matching occurrence; the five-minute-before reminder is always planned.
   static List<DoseReminder> plan({
     required List<Schedule> schedules,
     required Map<int, Assignment> assignmentsById,
@@ -84,7 +84,6 @@ class DoseReminderPlanner {
     required List<DoseLog> doseLogs,
     required tz.TZDateTime now,
     required tz.Location location,
-    Map<int, MedicineBox> boxesByNumber = const <int, MedicineBox>{},
     int horizonDays = defaultHorizonDays,
     int maxPerKind = defaultMaxPerKind,
   }) {
@@ -92,7 +91,7 @@ class DoseReminderPlanner {
     for (final log in doseLogs) {
       final scheduleId = log.scheduleId;
       if (scheduleId == null) continue;
-      if (!_isTakenDose(log, boxesByNumber)) continue;
+      if (!log.isTaken) continue;
       final local = tz.TZDateTime.from(log.scheduledAt.toUtc(), location);
       taken.add(occurrenceKey(scheduleId, local.year, local.month, local.day));
     }
@@ -211,22 +210,6 @@ class DoseReminderPlanner {
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
     return List<DoseReminder>.unmodifiable(selected);
-  }
-
-  /// A dose is considered taken when the patient confirmed it in the app, or
-  /// when the IoT board reports the box was opened and then closed/locked
-  /// (hand detected). A box left UNLOCKED/RED means the board alarm timed out.
-  static bool _isTakenDose(DoseLog log, Map<int, MedicineBox> boxesByNumber) {
-    if (log.status == 'confirmed') return true;
-    if (log.status != 'opened') return false;
-    final box = boxesByNumber[log.boxNumber];
-    if (box == null) return false;
-    final lock = box.lockStatus.toUpperCase();
-    final led = box.ledStatus.toUpperCase();
-    if (lock == 'LOCKED' && (led == 'OFF' || led.isEmpty)) {
-      return true;
-    }
-    return false;
   }
 
   static String _ymd(int year, int month, int day) =>

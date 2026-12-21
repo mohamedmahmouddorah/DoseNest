@@ -197,6 +197,8 @@ const Map<String, String> _english = {
   'opened': 'Opened',
   'confirmed': 'Taken',
   'missed': 'Missed',
+  'unconfirmed': 'Unconfirmed',
+  'late': 'Taken late',
   'failed': 'Failed',
   'loadError': 'Unable to load data. Please try again.',
   'proxyNotRunning':
@@ -269,7 +271,7 @@ const Map<String, String> _english = {
   'notNow': 'Not now',
   'notifications': 'Notifications',
   'notificationsHint':
-      'Get a reminder 1 minute before each dose and a follow-up after it if you have not confirmed taking it.',
+      'Get a reminder 5 minutes before each dose and a follow-up after it if you have not confirmed taking it.',
   'remindersEnabled': 'Dose reminders',
   'remindersEnabledOn': 'Reminders are enabled.',
   'remindersEnabledOff': 'Reminders are turned off.',
@@ -283,7 +285,7 @@ const Map<String, String> _english = {
       'Notification permission was not granted. You can enable it from system settings.',
   'doseReminderTitle': 'Time for your medication',
   'doseReminderBody': 'It is time to take your dose.',
-  'doseReminderSoonTitle': 'Your dose is due in 1 minute',
+  'doseReminderSoonTitle': 'Your dose is due in 5 minutes',
   'doseReminderOverdueTitle': 'You must take your medication now',
   'notificationPromptTitle': 'Enable dose reminders?',
   'notificationPromptBody':
@@ -295,6 +297,8 @@ const Map<String, String> _english = {
   'adherence': 'Adherence',
   'activeMeds': 'Active meds',
   'takenDoses': 'Taken',
+  'missedDoses': 'Missed',
+  'lateDoses': 'Late',
   'recentSummaryHint': 'Based on recent dose history.',
   'healthInfo': 'Health information',
   'healthInfoEmpty':
@@ -492,6 +496,8 @@ const Map<String, String> _arabic = {
   'opened': 'تم الفتح',
   'confirmed': 'تم التناول',
   'missed': 'فاتت',
+  'unconfirmed': 'غير مؤكدة',
+  'late': 'تم تناولها متأخرًا',
   'failed': 'فشلت',
   'loadError': 'تعذّر تحميل البيانات. يرجى المحاولة مرة أخرى.',
   'proxyNotRunning':
@@ -560,7 +566,7 @@ const Map<String, String> _arabic = {
   'notNow': 'ليس الآن',
   'notifications': 'الإشعارات',
   'notificationsHint':
-      'استلم تذكيرًا قبل موعد الجرعة بدقيقة، وتذكيرًا إضافيًا بعد الموعد إذا لم تؤكد تناولها.',
+      'استلم تذكيرًا قبل موعد الجرعة بخمس دقائق، وتذكيرًا إضافيًا بعد الموعد إذا لم تؤكد تناولها.',
   'remindersEnabled': 'تذكيرات الجرعات',
   'remindersEnabledOn': 'التذكيرات مفعلة.',
   'remindersEnabledOff': 'التذكيرات متوقفة.',
@@ -574,7 +580,7 @@ const Map<String, String> _arabic = {
       'لم يتم منح إذن الإشعارات. يمكنك تفعيله من إعدادات النظام.',
   'doseReminderTitle': 'حان موعد الدواء',
   'doseReminderBody': 'حان الآن موعد تناول الجرعة.',
-  'doseReminderSoonTitle': 'موعد الجرعة بعد دقيقة واحدة',
+  'doseReminderSoonTitle': 'موعد الجرعة بعد خمس دقائق',
   'doseReminderOverdueTitle': 'يجب تناول الدواء الآن',
   'notificationPromptTitle': 'تفعيل تذكيرات الجرعات؟',
   'notificationPromptBody':
@@ -586,6 +592,8 @@ const Map<String, String> _arabic = {
   'adherence': 'الالتزام',
   'activeMeds': 'أدوية نشطة',
   'takenDoses': 'تم تناولها',
+  'missedDoses': 'فائتة',
+  'lateDoses': 'متأخرة',
   'recentSummaryHint': 'بناءً على سجل الجرعات الأخير.',
   'healthInfo': 'المعلومات الصحية',
   'healthInfoEmpty':

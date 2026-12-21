@@ -691,11 +691,15 @@ class _ProfileStats {
     required this.adherencePercent,
     required this.activeMeds,
     required this.takenDoses,
+    required this.missedDoses,
+    required this.lateDoses,
   });
 
   final int? adherencePercent;
   final int activeMeds;
   final int takenDoses;
+  final int missedDoses;
+  final int lateDoses;
 
   factory _ProfileStats.from({
     required List<Assignment> assignments,
@@ -710,8 +714,10 @@ class _ProfileStats {
         ? uniqueMedIds.length
         : activeAssignments.length;
 
-    final taken = doseLogs.where((log) => log.status == 'confirmed').length;
-    final missed = doseLogs.where((log) => log.status == 'missed').length;
+    final takenLogs = doseLogs.where((log) => log.isTaken).toList();
+    final taken = takenLogs.length;
+    final missed = doseLogs.where((log) => log.isMissed).length;
+    final late = takenLogs.where((log) => log.isLate).length;
     final settled = taken + missed;
     final adherence = settled == 0 ? null : ((taken / settled) * 100).round();
 
@@ -719,6 +725,8 @@ class _ProfileStats {
       adherencePercent: adherence,
       activeMeds: activeMeds,
       takenDoses: taken,
+      missedDoses: missed,
+      lateDoses: late,
     );
   }
 }
@@ -872,10 +880,14 @@ class _StatsRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _StatTile(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 8.0;
+            final columns = constraints.maxWidth < 420 ? 2 : 3;
+            final tileWidth =
+                (constraints.maxWidth - spacing * (columns - 1)) / columns;
+            final tiles = <Widget>[
+              _StatTile(
                 icon: Icons.verified_rounded,
                 color: AppColors.success,
                 value: stats.adherencePercent == null
@@ -883,26 +895,41 @@ class _StatsRow extends StatelessWidget {
                     : '${stats.adherencePercent}%',
                 label: strings.text('adherence'),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _StatTile(
+              _StatTile(
                 icon: Icons.medication_rounded,
                 color: AppColors.teal,
                 value: '${stats.activeMeds}',
                 label: strings.text('activeMeds'),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _StatTile(
+              _StatTile(
                 icon: Icons.check_circle_rounded,
                 color: AppColors.aqua,
                 value: '${stats.takenDoses}',
                 label: strings.text('takenDoses'),
               ),
-            ),
-          ],
+              _StatTile(
+                icon: Icons.schedule_rounded,
+                color: AppColors.warning,
+                value: '${stats.lateDoses}',
+                label: strings.text('lateDoses'),
+              ),
+              _StatTile(
+                icon: Icons.error_outline_rounded,
+                color: AppColors.error,
+                value: '${stats.missedDoses}',
+                label: strings.text('missedDoses'),
+              ),
+            ];
+
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: [
+                for (final tile in tiles)
+                  SizedBox(width: tileWidth, child: tile),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 6),
         Text(

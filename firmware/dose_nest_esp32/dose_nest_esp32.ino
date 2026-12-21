@@ -17,6 +17,7 @@
 #include <ArduinoJson.h>
 #include <ESP32Servo.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <cstring>
@@ -33,7 +34,8 @@ static const char* FIRMWARE_VERSION = "1.0.0";
 #define USE_TLS 1
 
 // ------------------------------------------------------------------- pins
-static const int SERVO_PINS[3] = {13, 12, 14};
+// GPIO12 is a boot-strapping pin on classic ESP32 boards. Use GPIO4 for box 2.
+static const int SERVO_PINS[3] = {13, 4, 14};
 static const int GREEN_LED_PINS[3] = {26, 33, 27};
 static const int RED_LED_PINS[3] = {25, 32, 23};
 static const int TRIG_PIN = 5;
@@ -50,7 +52,7 @@ static const unsigned long POLL_INTERVAL_MS = 5000;
 static const unsigned long HEARTBEAT_INTERVAL_MS = 25000;
 static const unsigned long STATUS_INTERVAL_MS = 60000;
 static const unsigned long CHECK_WINDOW_MS = 8000;
-static const unsigned long BUZZER_DURATION_MS = 10000;
+static const unsigned long BUZZER_DURATION_MS = 60000;
 static const unsigned long SENSOR_INTERVAL_MS = 300;
 static const unsigned long BUZZER_TOGGLE_MS = 250;
 static const unsigned long HTTP_TIMEOUT_MS = 5000;
@@ -58,6 +60,8 @@ static const float MAX_DISTANCE_CM = 400.0;
 
 // ------------------------------------------------------------------ state
 Servo drawers[3];
+Preferences commandPreferences;
+bool commandPreferencesReady = false;
 
 const char* ledState[3] = {"OFF", "OFF", "OFF"};
 const char* lockState[3] = {"LOCKED", "LOCKED", "LOCKED"};
@@ -87,6 +91,7 @@ struct DoseSession {
   unsigned long alarmStartMs = 0;
   unsigned long lastBuzzMs = 0;
   bool buzzerOn = false;
+  bool handWasDetected = false;
 };
 
 DoseSession session;
@@ -296,6 +301,7 @@ void beginDoseSession(long commandId, int boxNumber) {
   session.alarm = false;
   session.alarmStartMs = 0;
   session.lastBuzzMs = 0;
+  session.handWasDetected = false;
 }
 
 void startAlarm(unsigned long now) {
@@ -319,12 +325,12 @@ void updateBuzzer(unsigned long now) {
   }
 }
 
-void finishTaken() {
+void finishHandled() {
   stopBuzzer();
   closeBox(session.boxNumber);
   session.active = false;
-  Serial.printf("Command %ld -> taken. Box %d closed.\n", session.commandId,
-                session.boxNumber);
+  Serial.printf("Command %ld -> hand cleared. Box %d closed.\n",
+                session.commandId, session.boxNumber);
 }
 
 void finishMissed() {
@@ -345,7 +351,9 @@ void updateDoseSession() {
   if (now - session.lastSensorMs >= SENSOR_INTERVAL_MS) {
     session.lastSensorMs = now;
     if (sensorAvailable && handDetected) {
-      finishTaken();
+      session.handWasDetected = true;
+    } else if (sensorAvailable && session.handWasDetected) {
+      finishHandled();
       return;
     }
   }
@@ -364,7 +372,8 @@ void updateDoseSession() {
 
 // --------------------------------------------------------------- commands
 void pollNextCommand() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  // Let the active dose finish before requesting another command.
+  if (WiFi.status() != WL_CONNECTED || session.active) return;
 
   HTTPClient http;
   beginRequest(http, "/api/device/commands/next");
@@ -389,7 +398,9 @@ void pollNextCommand() {
   const int boxId = data["box_id"] | boxNumber;
   const char* action = data["action"].as<const char*>();
 
-  if (commandId < 0 || boxNumber < 1 || boxNumber > 3 || action == nullptr ||
+  if (commandId < 0) return;
+
+  if (boxNumber < 1 || boxNumber > 3 || action == nullptr ||
       strcmp(action, "OPEN") != 0) {
     acknowledgeCommand(commandId, boxId, false,
                        "Unsupported command or invalid box_number");
@@ -415,6 +426,10 @@ void pollNextCommand() {
   }
 
   lastExecutedCommandId = commandId;
+  if (commandPreferencesReady &&
+      commandPreferences.putLong("last_cmd", commandId) != sizeof(long)) {
+    Serial.println("Warning: could not persist the last command ID.");
+  }
   if (!acknowledgeCommand(commandId, boxId, true)) {
     Serial.printf("ACK failed for command %ld; server may redeliver.\n",
                   commandId);
@@ -424,6 +439,14 @@ void pollNextCommand() {
 // ------------------------------------------------------------------ setup
 void setup() {
   Serial.begin(115200);
+
+  commandPreferencesReady = commandPreferences.begin("dosenest", false);
+  if (commandPreferencesReady) {
+    lastExecutedCommandId = commandPreferences.getLong("last_cmd", -1);
+    Serial.printf("Last executed command ID: %ld\n", lastExecutedCommandId);
+  } else {
+    Serial.println("Warning: command deduplication will not survive a reboot.");
+  }
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);

@@ -174,10 +174,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Best-effort sync so dose reminders stay scheduled (part 8).
     try {
       final storedLabels = await BoxPreferences.loadLabels();
-      final boxLabels = <int, String>{
-        ..._boxLabels,
-        ...storedLabels,
-      };
+      final boxLabels = <int, String>{..._boxLabels, ...storedLabels};
       for (final box in boxData.boxes) {
         boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
       }
@@ -185,7 +182,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final strings = _strings;
       final beforeTitle =
           strings?.text('doseReminderSoonTitle') ??
-          'Your dose is due in 1 minute';
+          'Your dose is due in 5 minutes';
       final overdueTitle =
           strings?.text('doseReminderOverdueTitle') ??
           'You must take your medication now';
@@ -196,7 +193,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         beforeTitle: beforeTitle,
         overdueTitle: overdueTitle,
         doseLogs: (results[1] as DoseLogPage).logs,
-        boxes: boxData.boxes,
       );
     } catch (_) {
       // Never block dashboard loading on notification scheduling.
@@ -306,7 +302,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    final rawName = _displayNameOverride ?? widget.user.displayName?.trim() ?? '';
+    final rawName =
+        _displayNameOverride ?? widget.user.displayName?.trim() ?? '';
     final name = rawName.trim();
     final greetingName = name.isNotEmpty
         ? name.split(RegExp(r'\s+')).first
@@ -1279,8 +1276,11 @@ class _QuickAction extends StatelessWidget {
 
 Color _statusColor(String status) => switch (status) {
   'confirmed' => AppColors.success,
+  'taken' => AppColors.success,
+  'late' => AppColors.warning,
   'opened' => AppColors.teal,
   'missed' => AppColors.error,
+  'unconfirmed' => AppColors.error,
   'failed' => AppColors.error,
   _ => AppColors.warning,
 };
@@ -1329,329 +1329,3 @@ MedicineBox _boxForNumber(List<MedicineBox>? boxes, int number) {
     lockStatus: 'LOCKED',
   );
 }
-
-class _ProfileTabState extends State<_ProfileTab> with WidgetsBindingObserver {
-  late ThemeMode _themeMode = widget.themeMode;
-  late String _localeCode = widget.locale?.languageCode ?? 'system';
-  bool _notificationsEnabled = false;
-  bool _notificationBusy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _refreshNotificationState();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _refreshNotificationState();
-    }
-  }
-
-  Future<void> _refreshNotificationState() async {
-    final service = NotificationService.instance;
-    final enabled = await service.isEnabled();
-    if (!mounted) return;
-    setState(() {
-      _notificationsEnabled = enabled;
-    });
-  }
-
-  Future<void> _toggleNotifications(bool value) async {
-    if (_notificationBusy) return;
-    final strings = AppStrings.of(context);
-    setState(() => _notificationBusy = true);
-    try {
-      final service = NotificationService.instance;
-      if (value) {
-        await service.init();
-        final granted = await service.areNotificationsAllowed();
-        if (granted) {
-          await service.setEnabled(true);
-          if (mounted) {
-            setState(() => _notificationsEnabled = true);
-            widget.onRemindersChanged();
-          }
-        } else {
-          // Permission not granted: open notification settings directly.
-          await service.openNotificationSettings();
-          if (mounted) {
-            setState(() => _notificationsEnabled = false);
-            showAppMessage(
-              context,
-              strings.text('notificationPermissionDenied'),
-            );
-          }
-        }
-      } else {
-        await service.setEnabled(false);
-        if (mounted) setState(() => _notificationsEnabled = false);
-      }
-    } finally {
-      if (mounted) setState(() => _notificationBusy = false);
-      _refreshNotificationState();
-    }
-  }
-
-  Future<void> _sendTestNotification() async {
-    if (_notificationBusy) return;
-    final strings = AppStrings.of(context);
-    setState(() => _notificationBusy = true);
-    try {
-      final service = NotificationService.instance;
-      await service.init();
-      final granted = await service.areNotificationsAllowed();
-      if (!granted) {
-        // Permission is off: open notification settings directly and do not send.
-        await service.openNotificationSettings();
-        if (mounted) {
-          showAppMessage(context, strings.text('notificationPermissionDenied'));
-        }
-        return;
-      }
-      await service.setEnabled(true);
-      if (mounted) {
-        setState(() => _notificationsEnabled = true);
-        widget.onRemindersChanged();
-      }
-      await service.showTestNotification(strings);
-      if (mounted) {
-        showAppMessage(context, strings.text('testNotificationSent'));
-      }
-    } finally {
-      if (mounted) setState(() => _notificationBusy = false);
-      _refreshNotificationState();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = AppStrings.of(context);
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        const SizedBox(height: 8),
-        const Center(child: BrandMark(size: 88)),
-        const SizedBox(height: 16),
-        Text(
-          widget.name,
-          textAlign: TextAlign.center,
-          style: Theme.of(
-            context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          widget.email,
-          textAlign: TextAlign.center,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: AppColors.muted(context)),
-        ),
-        const SizedBox(height: 28),
-        Text(
-          strings.text('settings'),
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 12),
-        _SettingsCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _SettingLabel(
-                icon: Icons.brightness_6_rounded,
-                label: strings.text('appearance'),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final option
-                      in <({ThemeMode mode, String label, IconData icon})>[
-                        (
-                          mode: ThemeMode.system,
-                          label: strings.text('systemDefault'),
-                          icon: Icons.phone_iphone_rounded,
-                        ),
-                        (
-                          mode: ThemeMode.light,
-                          label: strings.text('light'),
-                          icon: Icons.light_mode_rounded,
-                        ),
-                        (
-                          mode: ThemeMode.dark,
-                          label: strings.text('dark'),
-                          icon: Icons.dark_mode_rounded,
-                        ),
-                      ])
-                    ChoiceChip(
-                      avatar: Icon(option.icon, size: 16),
-                      label: Text(
-                        option.label,
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                      selected: _themeMode == option.mode,
-                      onSelected: AppTapGuard.protectValue((selected) {
-                        if (!selected) return;
-                        setState(() => _themeMode = option.mode);
-                        widget.onThemeModeChanged(option.mode);
-                      }),
-                      visualDensity: VisualDensity.compact,
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingLabel(
-                icon: Icons.language_rounded,
-                label: strings.text('languageLabel'),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final option
-                      in <({String code, String label, IconData? icon})>[
-                        (
-                          code: 'system',
-                          label: strings.text('systemDefault'),
-                          icon: Icons.settings_suggest_rounded,
-                        ),
-                        (
-                          code: 'en',
-                          label: strings.text('english'),
-                          icon: null,
-                        ),
-                        (code: 'ar', label: strings.text('arabic'), icon: null),
-                      ])
-                    ChoiceChip(
-                      avatar: option.icon == null
-                          ? null
-                          : Icon(option.icon, size: 16),
-                      label: Text(
-                        option.label,
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                      selected: _localeCode == option.code,
-                      onSelected: AppTapGuard.protectValue((selected) {
-                        if (!selected) return;
-                        setState(() => _localeCode = option.code);
-                        widget.onLocaleChanged(
-                          option.code == 'system' ? null : Locale(option.code),
-                        );
-                      }),
-                      visualDensity: VisualDensity.compact,
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        _SettingsCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _SettingLabel(
-                icon: Icons.notifications_active_rounded,
-                label: strings.text('notifications'),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                strings.text('notificationsHint'),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.muted(context),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                value: _notificationsEnabled,
-                onChanged: _notificationBusy ? null : _toggleNotifications,
-                title: Text(strings.text('remindersEnabled')),
-                subtitle: Text(
-                  _notificationsEnabled
-                      ? strings.text('remindersEnabledOn')
-                      : strings.text('remindersEnabledOff'),
-                ),
-              ),
-              const SizedBox(height: 4),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: AppTapGuard.protect(
-                    _notificationBusy ? null : _sendTestNotification,
-                  ),
-                  icon: const Icon(Icons.notification_add_outlined),
-                  label: Text(strings.text('testNotification')),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 24),
-        PrimaryButton(
-          label: strings.text('signOut'),
-          icon: Icons.logout_rounded,
-          onPressed: AppTapGuard.protect(widget.onSignOut),
-        ),
-      ],
-    );
-  }
-}
-
-class _SettingsCard extends StatelessWidget {
-  const _SettingsCard({required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface(context),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border(context)),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _SettingLabel extends StatelessWidget {
-  const _SettingLabel({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: AppColors.teal),
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: Theme.of(
-            context,
-          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-        ),
-      ],
-    );
-  }
-}
->>>>>>> origin/main

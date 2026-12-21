@@ -360,9 +360,9 @@ class NotificationService {
 
   /// Schedules dose reminders aligned with the ESP32 board:
   ///
-  /// * one minute before each scheduled dose time (always), and
+  /// * five minutes before each scheduled dose time (always), and
   /// * one minute after it, cancelled when the dose is confirmed in the app or
-  ///   detected as taken by the IoT board (box opened then closed/locked).
+  ///   the API reports an explicit taken result.
   ///
   /// Reminders are planned in `Africa/Cairo`, the same timezone the API uses
   /// to generate board commands, for a rolling horizon. Rescheduling replaces
@@ -374,7 +374,6 @@ class NotificationService {
     required String beforeTitle,
     required String overdueTitle,
     List<DoseLog> doseLogs = const <DoseLog>[],
-    List<MedicineBox> boxes = const <MedicineBox>[],
   }) {
     return _serialized(
       () => _syncSchedulesNow(
@@ -384,7 +383,6 @@ class NotificationService {
         beforeTitle: beforeTitle,
         overdueTitle: overdueTitle,
         doseLogs: doseLogs,
-        boxes: boxes,
       ),
     );
   }
@@ -396,7 +394,6 @@ class NotificationService {
     required String beforeTitle,
     required String overdueTitle,
     required List<DoseLog> doseLogs,
-    required List<MedicineBox> boxes,
   }) async {
     if (!supportsScheduling) return 0;
     await init();
@@ -412,7 +409,6 @@ class NotificationService {
       assignmentsById: assignmentsById,
       boxLabels: boxLabels,
       doseLogs: doseLogs,
-      boxes: boxes,
       beforeTitle: beforeTitle,
       overdueTitle: overdueTitle,
     );
@@ -433,7 +429,6 @@ class NotificationService {
       doseLogs: doseLogs,
       now: now,
       location: location,
-      boxesByNumber: {for (final box in boxes) box.boxNumber: box},
     );
 
     try {
@@ -476,7 +471,6 @@ class NotificationService {
     required Map<int, Assignment> assignmentsById,
     required Map<int, String> boxLabels,
     required List<DoseLog> doseLogs,
-    required List<MedicineBox> boxes,
     required String beforeTitle,
     required String overdueTitle,
   }) {
@@ -506,23 +500,8 @@ class NotificationService {
     for (final number in labelNumbers) {
       buffer.write('B$number=${boxLabels[number]};');
     }
-    final sortedBoxes = [...boxes]
-      ..sort((a, b) => a.boxNumber.compareTo(b.boxNumber));
-    for (final box in sortedBoxes) {
-      buffer.write(
-        'BX${box.boxNumber},${box.lockStatus},${box.ledStatus},${box.status};',
-      );
-    }
-    final relevant =
-        doseLogs
-            .where(
-              (log) =>
-                  log.status == 'confirmed' ||
-                  log.status == 'opened' ||
-                  log.status == 'pending',
-            )
-            .toList()
-          ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+    final relevant = doseLogs.toList()
+      ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
     for (final log in relevant) {
       buffer.write(
         'L${log.scheduleId}@${log.scheduledAt.toUtc().millisecondsSinceEpoch}=${log.status}/${log.boxNumber};',
@@ -533,8 +512,8 @@ class NotificationService {
 
   /// Cancels the one-minute-after reminder for a dose that was taken.
   ///
-  /// Used after explicit app confirmation. IoT-detected intake is handled by
-  /// the next schedule sync, which reads box/lock state reported by the board.
+  /// Used after explicit app confirmation. Drawer lock state alone is not
+  /// enough to infer that the user removed or took the medicine.
   Future<void> cancelOverdueReminder({
     required int scheduleId,
     required DateTime scheduledAt,

@@ -176,6 +176,15 @@ void main() {
                 scheduledAt: DateTime(2026, 12, 21, 8),
                 status: 'pending',
               ),
+              DoseLog(
+                id: 5,
+                boxNumber: 1,
+                medicationName: 'Vitamin D',
+                medicationDosage: '1 tab',
+                scheduledAt: DateTime(2026, 12, 17, 8),
+                confirmedAt: DateTime(2026, 12, 17, 8, 15),
+                status: 'late',
+              ),
             ],
             device: DeviceStatus(
               isOnline: true,
@@ -235,18 +244,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Stats: 2 confirmed / (2 confirmed + 1 missed) = 67%, 2 active meds, 2 taken.
-        expect(find.text('67%'), findsOneWidget);
-        expect(find.text('2'), findsAtLeastNWidgets(2));
+        // Stats: 3 taken / (3 taken + 1 missed) = 75%, including one late dose.
+        expect(find.text('75%'), findsOneWidget);
+        expect(find.text('3'), findsAtLeastNWidgets(1));
+        expect(find.text('متأخرة'), findsOneWidget);
+        expect(find.text('فائتة'), findsOneWidget);
         expect(find.text('م أ'), findsOneWidget);
         expect(find.text('محمد أحمد'), findsOneWidget);
 
         Finder editButtonFor(String sectionTitle) => find.descendant(
           of: find
-              .ancestor(
-                of: find.text(sectionTitle),
-                matching: find.byType(Row),
-              )
+              .ancestor(of: find.text(sectionTitle), matching: find.byType(Row))
               .first,
           matching: find.text('تعديل'),
         );

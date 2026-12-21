@@ -81,7 +81,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
       final strings = _strings;
       final beforeTitle =
           strings?.text('doseReminderSoonTitle') ??
-          'Your dose is due in 1 minute';
+          'Your dose is due in 5 minutes';
       final overdueTitle =
           strings?.text('doseReminderOverdueTitle') ??
           'You must take your medication now';
@@ -92,7 +92,6 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         beforeTitle: beforeTitle,
         overdueTitle: overdueTitle,
         doseLogs: logsPage.logs,
-        boxes: boxData.boxes,
       );
     } catch (_) {
       // Notification scheduling must not break schedule display.

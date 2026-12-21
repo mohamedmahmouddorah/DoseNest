@@ -21,7 +21,10 @@ String statusLabel(AppStrings strings, String status) => switch (status) {
       'pending' => strings.text('pending'),
       'opened' => strings.text('opened'),
       'confirmed' => strings.text('confirmed'),
+      'taken' => strings.text('confirmed'),
       'missed' => strings.text('missed'),
+      'unconfirmed' => strings.text('unconfirmed'),
+      'late' => strings.text('late'),
       'failed' => strings.text('failed'),
       _ => status,
     };

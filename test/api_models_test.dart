@@ -72,6 +72,27 @@ void main() {
       expect(page.logs.first.confirmedAt, isNull);
     });
 
+    test('normalizes explicit taken, late, and unconfirmed dose states', () {
+      DoseLog parseStatus(String status) => DoseLog.fromJson(<String, dynamic>{
+        'id': 12,
+        'box_number': 1,
+        'medication_name': 'Aspirin',
+        'medication_dosage': '100mg',
+        'scheduled_at': '2026-12-18T10:00:00Z',
+        'confirmed_at': '2026-12-18T10:15:00Z',
+        'status': status,
+      });
+
+      final taken = parseStatus(' TAKEN ');
+      final late = parseStatus('LATE');
+      final unconfirmed = parseStatus('UNCONFIRMED');
+
+      expect(taken.isTaken, isTrue);
+      expect(late.isTaken, isTrue);
+      expect(late.isLate, isTrue);
+      expect(unconfirmed.isMissed, isTrue);
+    });
+
     test('parses weekdays from lists and legacy comma strings', () {
       final fromList = Schedule.fromJson(<String, dynamic>{
         'id': 4,

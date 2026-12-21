@@ -68,7 +68,7 @@ void main() {
     );
   }
 
-  test('plans one minute before and one minute after the dose time', () {
+  test('plans five minutes before and one minute after the dose time', () {
     final now = tz.TZDateTime(cairo, 2026, 12, 20, 10);
     final reminders = DoseReminderPlanner.plan(
       schedules: [schedule()],
@@ -82,7 +82,7 @@ void main() {
 
     expect(reminders, hasLength(2));
     expect(reminders[0].kind, DoseReminderKind.before);
-    expect(reminders[0].time, tz.TZDateTime(cairo, 2026, 12, 20, 11, 59));
+    expect(reminders[0].time, tz.TZDateTime(cairo, 2026, 12, 20, 11, 55));
     expect(reminders[0].id, isNot(reminders[1].id));
     expect(reminders[1].kind, DoseReminderKind.overdue);
     expect(reminders[1].time, tz.TZDateTime(cairo, 2026, 12, 20, 12, 1));
@@ -139,18 +139,9 @@ void main() {
     ]);
   });
 
-  test('opened dose counts as taken when the board reports box closed', () {
+  test('closing a box does not confirm that the medicine was taken', () {
     final now = tz.TZDateTime(cairo, 2026, 12, 20, 10);
     final doseTime = tz.TZDateTime(cairo, 2026, 12, 20, 12);
-    const boxes = <int, MedicineBox>{
-      2: MedicineBox(
-        id: 2,
-        boxNumber: 2,
-        status: 'idle',
-        ledStatus: 'OFF',
-        lockStatus: 'LOCKED',
-      ),
-    };
 
     final reminders = DoseReminderPlanner.plan(
       schedules: [schedule()],
@@ -159,11 +150,13 @@ void main() {
       doseLogs: [log(status: 'opened', scheduledAt: doseTime.toUtc())],
       now: now,
       location: cairo,
-      boxesByNumber: boxes,
       horizonDays: 1,
     );
 
-    expect(reminders.map((r) => r.kind), [DoseReminderKind.before]);
+    expect(reminders.map((r) => r.kind), [
+      DoseReminderKind.before,
+      DoseReminderKind.overdue,
+    ]);
   });
 
   test(
@@ -171,16 +164,6 @@ void main() {
     () {
       final now = tz.TZDateTime(cairo, 2026, 12, 20, 10);
       final doseTime = tz.TZDateTime(cairo, 2026, 12, 20, 12);
-      const boxes = <int, MedicineBox>{
-        2: MedicineBox(
-          id: 2,
-          boxNumber: 2,
-          status: 'error',
-          ledStatus: 'RED',
-          lockStatus: 'UNLOCKED',
-        ),
-      };
-
       final reminders = DoseReminderPlanner.plan(
         schedules: [schedule()],
         assignmentsById: {1: assignment()},
@@ -188,7 +171,6 @@ void main() {
         doseLogs: [log(status: 'opened', scheduledAt: doseTime.toUtc())],
         now: now,
         location: cairo,
-        boxesByNumber: boxes,
         horizonDays: 1,
       );
 
@@ -198,6 +180,25 @@ void main() {
       ]);
     },
   );
+
+  test('explicit taken or late status cancels the overdue reminder', () {
+    final now = tz.TZDateTime(cairo, 2026, 12, 20, 10);
+    final doseTime = tz.TZDateTime(cairo, 2026, 12, 20, 12);
+
+    for (final status in ['taken', 'late']) {
+      final reminders = DoseReminderPlanner.plan(
+        schedules: [schedule()],
+        assignmentsById: {1: assignment()},
+        boxLabels: const {2: 'Box 2'},
+        doseLogs: [log(status: status, scheduledAt: doseTime.toUtc())],
+        now: now,
+        location: cairo,
+        horizonDays: 1,
+      );
+
+      expect(reminders.map((r) => r.kind), [DoseReminderKind.before]);
+    }
+  });
 
   test('confirmed log matches the scheduled Cairo date across midnight', () {
     final now = tz.TZDateTime(cairo, 2026, 12, 20, 22);
@@ -216,7 +217,7 @@ void main() {
 
     expect(reminders, hasLength(1));
     expect(reminders.single.kind, DoseReminderKind.before);
-    expect(reminders.single.time, tz.TZDateTime(cairo, 2026, 12, 20, 23, 59));
+    expect(reminders.single.time, tz.TZDateTime(cairo, 2026, 12, 20, 23, 55));
   });
 
   test('past reminders are skipped and future start dates are respected', () {
