@@ -59,6 +59,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
   int _scheduleRevision = 0;
   Timer? _dashboardTimer;
+  _DashboardData? _dashboardData;
+  bool _refreshInProgress = false;
   Map<int, String> _boxLabels = const <int, String>{};
   final Set<int> _confirmingDoseIds = <int>{};
   DoseNestApi get _api => widget.api ?? DoseNestApi.instance;
@@ -193,19 +195,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Never block dashboard loading on notification scheduling.
     }
 
-    return (
+    final data = (
       boxes: boxData.boxes,
       assignments: assignments,
       device: boxData.device,
       logs: results[1] as DoseLogPage,
       lastUpdated: DateTime.now(),
     );
+    if (mounted) _dashboardData = data;
+    return data;
   }
 
   void _refresh() {
-    setState(() {
-      _future = _load();
-    });
+    unawaited(_refreshData());
+  }
+
+  Future<void> _refreshData() async {
+    if (_refreshInProgress) return;
+
+    if (_dashboardData == null) {
+      if (mounted) setState(() => _future = _load());
+      return;
+    }
+
+    _refreshInProgress = true;
+    try {
+      final data = await _load();
+      if (mounted) setState(() => _dashboardData = data);
+    } catch (_) {
+      // Keep the current dashboard visible if a background refresh fails.
+    } finally {
+      _refreshInProgress = false;
+    }
   }
 
   Future<void> _confirmDose(DoseLog log) async {
@@ -277,6 +298,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             _DashboardTab(
               future: _future,
+              cachedData: _dashboardData,
               greetingName: greetingName,
               boxLabels: _boxLabels,
               onRefresh: _refresh,
@@ -335,6 +357,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 class _DashboardTab extends StatelessWidget {
   const _DashboardTab({
     required this.future,
+    required this.cachedData,
     required this.greetingName,
     required this.boxLabels,
     required this.onRefresh,
@@ -345,6 +368,7 @@ class _DashboardTab extends StatelessWidget {
   });
 
   final Future<_DashboardData> future;
+  final _DashboardData? cachedData;
   final String greetingName;
   final Map<int, String> boxLabels;
   final VoidCallback onRefresh;
@@ -361,7 +385,8 @@ class _DashboardTab extends StatelessWidget {
     return FutureBuilder<_DashboardData>(
       future: future,
       builder: (context, snapshot) {
-        final logs = snapshot.data?.logs.logs ?? const <DoseLog>[];
+        final data = cachedData ?? snapshot.data;
+        final logs = data?.logs.logs ?? const <DoseLog>[];
         final upcoming =
             logs
                 .where(
@@ -373,8 +398,10 @@ class _DashboardTab extends StatelessWidget {
           ..sort((a, b) => b.scheduledAt.compareTo(a.scheduledAt));
 
         return AppStateView(
-          isLoading: snapshot.connectionState == ConnectionState.waiting,
-          error: snapshot.hasError ? snapshot.error : null,
+          isLoading:
+              data == null &&
+              snapshot.connectionState == ConnectionState.waiting,
+          error: data == null && snapshot.hasError ? snapshot.error : null,
           isEmpty: false,
           onRetry: onRefresh,
           child: RefreshIndicator(
@@ -439,8 +466,8 @@ class _DashboardTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 _DeviceBadge(
-                  device: snapshot.data?.device,
-                  lastUpdated: snapshot.data?.lastUpdated,
+                  device: data?.device,
+                  lastUpdated: data?.lastUpdated,
                 ),
                 const SizedBox(height: 16),
                 _NextDoseCard(
@@ -454,15 +481,14 @@ class _DashboardTab extends StatelessWidget {
                   children: [
                     for (var number = 1; number <= 3; number++)
                       _BoxCard(
-                        box: _boxForNumber(snapshot.data?.boxes, number),
-                        assignments:
-                            (snapshot.data?.assignments ?? const <Assignment>[])
-                                .where(
-                                  (assignment) =>
-                                      assignment.boxNumber == number &&
-                                      assignment.isActive,
-                                )
-                                .toList(growable: false),
+                        box: _boxForNumber(data?.boxes, number),
+                        assignments: (data?.assignments ?? const <Assignment>[])
+                            .where(
+                              (assignment) =>
+                                  assignment.boxNumber == number &&
+                                  assignment.isActive,
+                            )
+                            .toList(growable: false),
                         label:
                             boxLabels[number] ??
                             '${strings.text('box')} $number',
