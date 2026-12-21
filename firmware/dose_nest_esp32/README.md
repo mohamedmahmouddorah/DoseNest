@@ -26,11 +26,13 @@ control that sketch. Flash this REST sketch for the physical app integration.
 ## Behavior
 
 - Polls `GET /api/device/commands/next` every 5 seconds.
-- Executes only `action == "OPEN"` for boxes `1..3`.
+- Executes `OPEN` and `CLOSE`/`LOCK` commands for boxes `1..3`.
 - Deduplicates by `command_id` and saves the last executed ID in ESP32 NVS, so
   a retry after a reboot is ACKed without opening the drawer a second time.
 - Waits for an active dose session to finish before polling for another command.
 - ACKs via `POST /api/device/commands/{id}/complete` immediately after opening.
+- Reports servo, lock, LED, and sensor state to
+  `POST /api/device/boxes/status` after a box changes state.
 - Sends heartbeat every 25 seconds and box status on boot, on every state
   change, and every 60 seconds.
 - Reads the ultrasonic sensor every 300 ms and reports sensor availability,
@@ -49,7 +51,7 @@ board polls within the 5-minute grace window), so the box opens at `T`. The
 Flutter app schedules its local reminders against the same `Africa/Cairo`
 schedule time:
 
-- `T - 5 minutes`: reminder before the dose time (always).
+- `T - 2 minutes`: reminder before the dose time (always).
 - `T`: board receives `OPEN` and the box opens with the green LED.
 - `T + 1 minute`: follow-up reminder if the dose is still not confirmed as
   taken in the app. Confirming the dose cancels this follow-up.
@@ -61,6 +63,14 @@ keeps its hand-sensor check and buzzer local: it reports the command as
 still confirms intake in the app so the follow-up reminder is cancelled. This
 hardware sketch has no load cell, so it cannot verify pill removal or weight
 change; the app does not infer intake from hand detection or drawer closure.
+
+To close a box when the patient confirms a dose in the app, the API's existing
+`POST /api/dose-logs/{id}/confirm` handler must enqueue a `CLOSE` device command
+for that dose's box. The board polls for it every five seconds, closes the
+servo, and ACKs the command. The API should set the box `lock_status` to
+`LOCKED` when it receives that ACK. The Flutter client and deployed API source
+must implement the same command flow; adding the command only to the board does
+not close the servo when a dose is confirmed.
 
 The standalone sketch that runs the three boxes sequentially from `setup()`
 is only for wiring/hardware verification. Flash this REST firmware for normal

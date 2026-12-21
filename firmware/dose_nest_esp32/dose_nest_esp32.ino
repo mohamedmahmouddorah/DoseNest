@@ -1,221 +1,310 @@
-/*
- * DoseNest ESP32 controller — REST API edition
- *
- * Replaces the old setup() self-test with the real device flow:
- *   - Wi-Fi STA with backoff
- *   - heartbeat every 25s
- *   - box status on boot / state change / every 60s
- *   - poll GET /api/device/commands/next every 5s
- *   - strict OPEN whitelist + command_id deduplication
- *   - immediate POST /api/device/commands/{id}/complete
- *   - hand detection as a non-blocking state machine (no long delay loops)
- *
- * Firebase is NOT used here. This firmware uses DEVICE_API_KEY.
- * The Flutter app uses APP_API_KEY via --dart-define=DOSE_NEST_APP_KEY=...
- */
-
-#include <ArduinoJson.h>
-#include <ESP32Servo.h>
-#include <HTTPClient.h>
-#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <cstring>
+#include <ESP32Servo.h>
+#include <WebServer.h>
+#include <HTTPClient.h>
 
-// ------------------------------------------------------------------ config
-static const char* WIFI_SSID = "YOUR_WIFI_SSID";
-static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+// =====================================
+// 1) إعدادات الواي فاي (للبوردة الحقيقية)
+// =====================================
+const char* ssid     = "We512";
+const char* password = "Giza01149";
 
-// Hosted API. Set USE_TLS to 0 only for a local http:// server.
-static const char* BASE_URL = "https://dose-nest-api.cloider.app";
-static const char* DEVICE_API_KEY = "YOUR_DEVICE_API_KEY";
-static const char* FIRMWARE_VERSION = "1.0.0";
+// =====================================
+// 2) إعدادات الـ REST API (DoseNest)
+// =====================================
+const char* BASE_URL         = "https://dose-nest-api.cloider.app";
+const char* DEVICE_API_KEY   = "5da73e820a0780887d12238608d8cae21b7330b465cf2be6";
+const char* FIRMWARE_VERSION = "1.0.0";
 
-#define USE_TLS 1
+const unsigned long API_HEARTBEAT_INTERVAL_MS = 25000; // كل 25 ثانية للبوردة الحقيقية
+const unsigned long API_POLL_INTERVAL_MS      = 5000;  // كل 5 ثواني
+const unsigned long WIFI_RETRY_INTERVAL_MS    = 10000; // إعادة محاولة الواي فاي كل 10 ثواني
 
-// ------------------------------------------------------------------- pins
-// GPIO12 is a boot-strapping pin on classic ESP32 boards. Use GPIO4 for box 2.
-static const int SERVO_PINS[3] = {13, 4, 14};
-static const int GREEN_LED_PINS[3] = {26, 33, 27};
-static const int RED_LED_PINS[3] = {25, 32, 23};
-static const int TRIG_PIN = 5;
-static const int ECHO_PIN = 18;
-static const int BUZZER_PIN = 19;
+unsigned long lastApiHeartbeatTime = 0;
+unsigned long lastApiPollTime      = 0;
+unsigned long lastWifiAttemptTime  = 0;
+long lastExecutedCommandId         = -1;
 
-static const int BUZZER_FREQUENCY = 2000;
-static const int ANGLE_CLOSED = 0;
-static const int ANGLE_OPEN = 90;
-static const float HAND_DISTANCE_CM = 20.0;
+// =====================================
+// 3) سيرفر محلي على نفس شبكة الواي فاي
+// =====================================
+WebServer server(80);
 
-// ----------------------------------------------------------------- timing
-static const unsigned long POLL_INTERVAL_MS = 5000;
-static const unsigned long HEARTBEAT_INTERVAL_MS = 25000;
-static const unsigned long STATUS_INTERVAL_MS = 60000;
-static const unsigned long CHECK_WINDOW_MS = 8000;
-static const unsigned long BUZZER_DURATION_MS = 60000;
-static const unsigned long SENSOR_INTERVAL_MS = 300;
-static const unsigned long BUZZER_TOGGLE_MS = 250;
-static const unsigned long HTTP_TIMEOUT_MS = 5000;
-static const float MAX_DISTANCE_CM = 400.0;
+// =====================================
+// بنات الهاردوير
+// =====================================
+const int SERVO_PINS[3]     = {13, 12, 14};
+const int GREEN_LED_PINS[3] = {26, 33, 27};
+const int RED_LED_PINS[3]   = {25, 32, 23};
 
-// ------------------------------------------------------------------ state
+const int TRIG_PIN   = 5;
+const int ECHO_PIN   = 18;
+const int BUZZER_PIN = 19;
+
+const int BUZZER_FREQUENCY = 2000;
+const int ANGLE_CLOSED     = 0;
+const int ANGLE_OPEN       = 90;
+const float HAND_DISTANCE_CM = 20.0;
+const float MAX_DISTANCE_CM = 400.0;
+
+const unsigned long CHECK_WINDOW_MS    = 8000;
+const unsigned long BUZZER_DURATION_MS = 10000; // مدة الرنة المتواصلة
+
 Servo drawers[3];
-Preferences commandPreferences;
-bool commandPreferencesReady = false;
-
-const char* ledState[3] = {"OFF", "OFF", "OFF"};
-const char* lockState[3] = {"LOCKED", "LOCKED", "LOCKED"};
-
-long lastExecutedCommandId = -1;
-unsigned long lastPollMs = 0;
-unsigned long lastHeartbeatMs = 0;
-unsigned long lastStatusMs = 0;
-unsigned long lastWifiAttemptMs = 0;
-unsigned long lastSensorReadMs = 0;
-unsigned long wifiBackoffMs = 1000;
-bool wasConnected = false;
-float lastDistanceCm = 999.0;
+const char* boxLedStatus[3] = {"OFF", "OFF", "OFF"};
+const char* boxLockStatus[3] = {"LOCKED", "LOCKED", "LOCKED"};
+float latestDistanceCm = 999.0;
 bool sensorAvailable = false;
 bool handDetected = false;
-bool lastSensorAvailable = false;
-bool lastHandDetected = false;
 
-struct DoseSession {
-  bool active = false;
-  long commandId = -1;
-  int boxNumber = 0;
-  int boxIndex = -1;
-  unsigned long startedAt = 0;
-  unsigned long lastSensorMs = 0;
-  bool alarm = false;
-  unsigned long alarmStartMs = 0;
-  unsigned long lastBuzzMs = 0;
-  bool buzzerOn = false;
-  bool handWasDetected = false;
-};
-
-DoseSession session;
-
-#if USE_TLS
-WiFiClientSecure secureClient;
-#endif
-
-// ---------------------------------------------------------------- wifi
-void reconnectWiFi() {
-  const unsigned long now = millis();
-  if (now - lastWifiAttemptMs < wifiBackoffMs) return;
-
-  lastWifiAttemptMs = now;
-  wifiBackoffMs = wifiBackoffMs < 30000 ? wifiBackoffMs * 2 : 30000;
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.println("Wi-Fi reconnect attempt started.");
+// =====================================
+// دوال مساعدة لقراءة JSON بدون مكتبات خارجية
+// =====================================
+long extractJsonLong(const String& json, const char* key, long fallback = -1) {
+  String pattern = "\"" + String(key) + "\":";
+  int idx = json.indexOf(pattern);
+  if (idx == -1) return fallback;
+  idx += pattern.length();
+  while (idx < (int)json.length() && (json[idx] == ' ' || json[idx] == '\t')) idx++;
+  if (idx >= (int)json.length() || (!isDigit(json[idx]) && json[idx] != '-')) return fallback;
+  return json.substring(idx).toInt();
 }
 
-void onWiFiConnected() {
-  wasConnected = true;
-  wifiBackoffMs = 1000;
-  const unsigned long now = millis();
-  lastHeartbeatMs = now;
-  lastStatusMs = now;
-  lastPollMs = now;
-
-  Serial.print("Wi-Fi connected. IP: ");
-  Serial.println(WiFi.localIP());
-
-  sendHeartbeat();
-  sendBoxStatus();
+String extractJsonString(const String& json, const char* key) {
+  String pattern = "\"" + String(key) + "\":";
+  int idx = json.indexOf(pattern);
+  if (idx == -1) return "";
+  idx += pattern.length();
+  while (idx < (int)json.length() && (json[idx] == ' ' || json[idx] == '\t')) idx++;
+  if (idx >= (int)json.length() || json[idx] != '\"') return "";
+  idx++;
+  int endIdx = json.indexOf('\"', idx);
+  if (endIdx == -1) return "";
+  return json.substring(idx, endIdx);
 }
 
-// ---------------------------------------------------------------- http
-bool beginRequest(HTTPClient& http, const String& path) {
-  const String url = String(BASE_URL) + path;
-#if USE_TLS
-  http.begin(secureClient, url);
-#else
-  http.begin(url);
-#endif
-  http.addHeader("X-API-KEY", DEVICE_API_KEY);
-  http.addHeader("Accept", "application/json");
-  http.setTimeout(HTTP_TIMEOUT_MS);
-  return true;
-}
+// =====================================
+// الاتصال بالواي فاي (بدون تعليق)
+// =====================================
+void connectWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return;
 
-bool postJson(const char* path, const String& body) {
-  HTTPClient http;
-  beginRequest(http, path);
-  http.addHeader("Content-Type", "application/json");
-  const int code = http.POST(body);
-  http.end();
-  return code >= 200 && code < 300;
-}
+  unsigned long now = millis();
+  if (lastWifiAttemptTime != 0 && now - lastWifiAttemptTime < WIFI_RETRY_INTERVAL_MS) {
+    return;
+  }
+  lastWifiAttemptTime = now;
 
-void sendHeartbeat() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  Serial.print("Connecting to WiFi: ");
+  Serial.println(ssid);
 
-  StaticJsonDocument<256> doc;
-  doc["firmware_version"] = FIRMWARE_VERSION;
-  doc["uptime_seconds"] = millis() / 1000;
-  doc["sensor_status"] = sensorAvailable ? "AVAILABLE" : "UNAVAILABLE";
-  doc["hand_sensor_status"] = handDetected ? "DETECTED" : "CLEAR";
-  doc["distance_sensor_status"] = sensorAvailable ? "OK" : "UNAVAILABLE";
-  if (sensorAvailable) {
-    doc["distance_cm"] = lastDistanceCm;
-  } else {
-    doc["distance_cm"] = nullptr;
+  WiFi.disconnect(true);
+  delay(100);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+
+  unsigned long startAttempt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 12000) {
+    delay(500);
+    Serial.print(".");
   }
 
-  String body;
-  serializeJson(doc, body);
-  postJson("/api/device/heartbeat", body);
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi Connected!");
+    Serial.print("IP Address: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi Connection Failed! Will retry...");
+  }
+}
+
+// =====================================
+// دوال الـ REST API للتواصل مع تطبيق DoseNest
+// =====================================
+bool beginApiRequest(WiFiClientSecure& client, HTTPClient& http, const String& path) {
+  client.setInsecure();
+  String url = String(BASE_URL) + path;
+  if (!http.begin(client, url)) return false;
+
+  http.setReuse(false);
+  http.setConnectTimeout(10000);
+  http.setTimeout(15000);
+  http.addHeader("X-API-KEY", DEVICE_API_KEY);
+  http.addHeader("Accept", "application/json");
+  return true;
 }
 
 void sendBoxStatus() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (String(DEVICE_API_KEY) == "YOUR_DEVICE_API_KEY") return;
 
-  StaticJsonDocument<768> doc;
-  JsonArray boxes = doc.createNestedArray("boxes");
+  String payload = "{\"boxes\":[";
   for (int i = 0; i < 3; i++) {
-    JsonObject box = boxes.createNestedObject();
-    box["box_number"] = i + 1;
-    box["led_status"] = ledState[i];
-    box["lock_status"] = lockState[i];
-    box["sensor_status"] = sensorAvailable ? "AVAILABLE" : "UNAVAILABLE";
-    box["hand_sensor_status"] = handDetected ? "DETECTED" : "CLEAR";
-    box["distance_sensor_status"] = sensorAvailable ? "OK" : "UNAVAILABLE";
-    if (sensorAvailable) {
-      box["distance_cm"] = lastDistanceCm;
+    if (i > 0) payload += ",";
+    payload += "{\"box_number\":" + String(i + 1) +
+               ",\"led_status\":\"" + String(boxLedStatus[i]) +
+               "\",\"lock_status\":\"" + String(boxLockStatus[i]) +
+               "\",\"sensor_status\":\"" +
+               String(sensorAvailable ? "AVAILABLE" : "UNAVAILABLE") +
+               "\",\"hand_sensor_status\":\"" +
+               String(handDetected ? "DETECTED" : "CLEAR") +
+               "\",\"distance_sensor_status\":\"" +
+               String(sensorAvailable ? "OK" : "UNAVAILABLE") + "\",\"distance_cm\":";
+    payload += sensorAvailable ? String(latestDistanceCm, 1) : "null";
+    payload += "}";
+  }
+  payload += "]}";
+
+  WiFiClientSecure client;
+  HTTPClient http;
+  if (!beginApiRequest(client, http, "/api/device/boxes/status")) return;
+  http.setConnectTimeout(3000);
+  http.setTimeout(5000);
+  http.addHeader("Content-Type", "application/json");
+  const int code = http.POST(payload);
+  Serial.printf("Box status update -> HTTP %d\n", code);
+  http.end();
+  client.stop();
+}
+
+void sendApiHeartbeat() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  String payload = "{\"firmware_version\":\"" + String(FIRMWARE_VERSION) +
+                   "\",\"uptime_seconds\":" + String(millis() / 1000) + "}";
+
+  for (int attempt = 1; attempt <= 2; attempt++) {
+    WiFiClientSecure client;
+    HTTPClient http;
+    if (!beginApiRequest(client, http, "/api/device/heartbeat")) {
+      Serial.println("API Heartbeat: Could not start request");
+      continue;
+    }
+
+    http.addHeader("Content-Type", "application/json");
+    int httpCode = http.POST(payload);
+    http.end();
+    client.stop();
+
+    if (httpCode >= 200 && httpCode < 300) {
+      Serial.printf("API Heartbeat Sent! (HTTP %d)\n", httpCode);
+      return;
     } else {
-      box["distance_cm"] = nullptr;
+      Serial.printf("API Heartbeat Attempt %d Error: %d\n", attempt, httpCode);
+      delay(500);
     }
   }
-
-  String body;
-  serializeJson(doc, body);
-  postJson("/api/device/boxes/status", body);
 }
 
-bool acknowledgeCommand(long commandId, int boxId, bool ok,
-                        const char* errorMessage = nullptr) {
-  StaticJsonDocument<256> doc;
-  doc["status"] = ok ? "executed" : "failed";
-  doc["box_id"] = boxId;
-  if (!ok && errorMessage != nullptr) {
-    doc["error_message"] = errorMessage;
+void keepHeartbeatAlive() {
+  unsigned long now = millis();
+  if (now - lastApiHeartbeatTime >= API_HEARTBEAT_INTERVAL_MS) {
+    lastApiHeartbeatTime = now;
+    sendApiHeartbeat();
   }
-
-  String body;
-  serializeJson(doc, body);
-
-  const String path = String("/api/device/commands/") + String(commandId) +
-                      "/complete";
-  for (int attempt = 0; attempt < 3; attempt++) {
-    if (postJson(path.c_str(), body)) return true;
-    delay(500 * (attempt + 1));
-  }
-  return false;
 }
 
-// ------------------------------------------------------------- hardware
+void acknowledgeCommand(long commandId, int boxId, bool ok) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  HTTPClient http;
+  String path = "/api/device/commands/" + String(commandId) + "/complete";
+  if (!beginApiRequest(client, http, path)) return;
+
+  http.addHeader("Content-Type", "application/json");
+  String payload = "{\"status\":\"" + String(ok ? "executed" : "failed") +
+                   "\",\"box_id\":" + String(boxId) + "}";
+
+  int httpCode = http.POST(payload);
+  Serial.printf("ACK Command %ld -> HTTP %d\n", commandId, httpCode);
+  http.end();
+  client.stop();
+}
+
+void pollNextCommand() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  HTTPClient http;
+  if (!beginApiRequest(client, http, "/api/device/commands/next")) return;
+
+  int httpCode = http.GET();
+  if (httpCode != 200) {
+    if (httpCode < 0) {
+      Serial.printf("Poll Error: %d\n", httpCode);
+    }
+    http.end();
+    client.stop();
+    return;
+  }
+
+  String response = http.getString();
+  http.end();
+  client.stop();
+
+  if (response.indexOf("\"success\":true") == -1 &&
+      response.indexOf("\"success\": true") == -1) {
+    return;
+  }
+
+  long commandId = extractJsonLong(response, "command_id", -1);
+  if (commandId < 0 || commandId == lastExecutedCommandId) return;
+
+  int boxNumber = (int)extractJsonLong(response, "box_number", 0);
+  int boxId     = (int)extractJsonLong(response, "box_id", boxNumber);
+  String action = extractJsonString(response, "action");
+
+  if (action == "OPEN" && boxNumber >= 1 && boxNumber <= 3) {
+    lastExecutedCommandId = commandId;
+    runBoxDoseScenario(boxNumber - 1, "App API Command");
+    acknowledgeCommand(commandId, boxId, true);
+  } else if ((action == "CLOSE" || action == "LOCK") && boxNumber >= 1 && boxNumber <= 3) {
+    lastExecutedCommandId = commandId;
+    int idx = boxNumber - 1;
+    drawers[idx].write(ANGLE_CLOSED);
+    digitalWrite(GREEN_LED_PINS[idx], LOW);
+    digitalWrite(RED_LED_PINS[idx], LOW);
+    noTone(BUZZER_PIN);
+    boxLedStatus[idx] = "OFF";
+    boxLockStatus[idx] = "LOCKED";
+    Serial.printf("Box %d -> CLOSED by App Command!\n", boxNumber);
+    acknowledgeCommand(commandId, boxId, true);
+    sendBoxStatus();
+  } else {
+    acknowledgeCommand(commandId, boxId, false);
+  }
+}
+
+// =====================================
+// تشغيل السيرفر المحلي للتواصل المباشر
+// =====================================
+void setupLocalServer() {
+  server.on("/status", []() {
+    String json = "{\"status\":\"online\",\"ip\":\"" + WiFi.localIP().toString() + "\",\"uptime\":" + String(millis() / 1000) + "}";
+    server.send(200, "application/json", json);
+  });
+
+  server.on("/test", []() {
+    if (server.hasArg("box")) {
+      int idx = server.arg("box").toInt();
+      if (idx >= 0 && idx < 3) {
+        server.send(200, "application/json", "{\"ok\":true,\"box\":" + String(idx + 1) + "}");
+        runBoxDoseScenario(idx, "App Triggered");
+        return;
+      }
+    }
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid box index (0-2)\"}");
+  });
+
+  server.begin();
+  Serial.println("Local WebServer started! Open http://" + WiFi.localIP().toString() + "/status");
+}
+
+// =====================================
+// قراءة المسافة
+// =====================================
 float readDistanceCm() {
   digitalWrite(TRIG_PIN, LOW);
   delayMicroseconds(2);
@@ -223,230 +312,119 @@ float readDistanceCm() {
   delayMicroseconds(10);
   digitalWrite(TRIG_PIN, LOW);
 
-  const long duration = pulseIn(ECHO_PIN, HIGH, 30000);
-  if (duration == 0) return 999.0;
-  return (duration * 0.0343f) / 2.0f;
+  long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+  if (duration == 0) {
+    sensorAvailable = false;
+    handDetected = false;
+    latestDistanceCm = 999.0;
+    return latestDistanceCm;
+  }
+
+  const float distance = (duration * 0.0343f) / 2.0f;
+  sensorAvailable = distance > 0.0 && distance < MAX_DISTANCE_CM;
+  latestDistanceCm = sensorAvailable ? distance : 999.0;
+  handDetected = sensorAvailable && distance < HAND_DISTANCE_CM;
+  return latestDistanceCm;
 }
 
-void updateSensors(unsigned long now) {
-  if (now - lastSensorReadMs < SENSOR_INTERVAL_MS) return;
-  lastSensorReadMs = now;
-
-  const float distance = readDistanceCm();
-  sensorAvailable = distance > 0.0 && distance < MAX_DISTANCE_CM;
-  lastDistanceCm = sensorAvailable ? distance : 999.0;
-  handDetected = sensorAvailable && distance < HAND_DISTANCE_CM;
-
-  if (sensorAvailable != lastSensorAvailable ||
-      handDetected != lastHandDetected) {
-    lastSensorAvailable = sensorAvailable;
-    lastHandDetected = handDetected;
-    sendBoxStatus();
+// =====================================
+// التحكم في اللمبات
+// =====================================
+void setAllLeds(bool greenState, bool redState) {
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(GREEN_LED_PINS[i], greenState ? HIGH : LOW);
+    digitalWrite(RED_LED_PINS[i], redState ? HIGH : LOW);
   }
 }
 
-void setLed(int index, bool green, bool red) {
-  digitalWrite(GREEN_LED_PINS[index], green ? HIGH : LOW);
-  digitalWrite(RED_LED_PINS[index], red ? HIGH : LOW);
-  ledState[index] = green ? "GREEN" : (red ? "RED" : "OFF");
-}
-
-void setAllLeds(bool green, bool red) {
-  for (int i = 0; i < 3; i++) setLed(i, green, red);
-}
-
-void resetIndicators() {
+void resetAllIndicators() {
   setAllLeds(false, false);
   noTone(BUZZER_PIN);
 }
 
-void stopBuzzer() {
-  session.buzzerOn = false;
-  noTone(BUZZER_PIN);
-}
+// =====================================
+// تشغيل سيناريو الجرعة (رنة بازر متواصلة بدون تقطيع)
+// =====================================
+void runBoxDoseScenario(int boxIndex, const char* medName) {
+  int boxNum = boxIndex + 1;
 
-bool openBox(int boxNumber) {
-  const int index = boxNumber - 1;
-  drawers[index].write(ANGLE_OPEN);
-  setLed(index, true, false);
-  lockState[index] = "UNLOCKED";
+  Serial.println("=========================================");
+  Serial.printf("Dose Time -> Box %d (%s)\n", boxNum, medName);
+
+  digitalWrite(RED_LED_PINS[boxIndex], LOW);
+  digitalWrite(GREEN_LED_PINS[boxIndex], HIGH);
+  drawers[boxIndex].write(ANGLE_OPEN);
+  boxLedStatus[boxIndex] = "GREEN";
+  boxLockStatus[boxIndex] = "UNLOCKED";
   sendBoxStatus();
-  return drawers[index].attached();
-}
 
-void closeBox(int boxNumber) {
-  const int index = boxNumber - 1;
-  drawers[index].write(ANGLE_CLOSED);
-  setLed(index, false, false);
-  lockState[index] = "LOCKED";
-  sendBoxStatus();
-}
+  bool taken = false;
+  unsigned long startTime = millis();
 
-// -------------------------------------------------------- dose state machine
-void beginDoseSession(long commandId, int boxNumber) {
-  if (session.active) {
-    stopBuzzer();
-    closeBox(session.boxNumber);
-    session.active = false;
-  }
+  while (millis() - startTime < CHECK_WINDOW_MS) {
+    keepHeartbeatAlive();
+    float dist = readDistanceCm();
+    Serial.printf("Box %d | Distance: %.1f cm\n", boxNum, dist);
 
-  const int index = boxNumber - 1;
-  const unsigned long now = millis();
-  session.active = true;
-  session.commandId = commandId;
-  session.boxNumber = boxNumber;
-  session.boxIndex = index;
-  session.startedAt = now;
-  session.lastSensorMs = now;
-  session.alarm = false;
-  session.alarmStartMs = 0;
-  session.lastBuzzMs = 0;
-  session.handWasDetected = false;
-}
-
-void startAlarm(unsigned long now) {
-  session.alarm = true;
-  session.alarmStartMs = now;
-  session.lastBuzzMs = 0;
-  setLed(session.boxIndex, false, true);
-  sendBoxStatus();
-}
-
-void updateBuzzer(unsigned long now) {
-  if (!session.alarm) return;
-  if (now - session.lastBuzzMs < BUZZER_TOGGLE_MS) return;
-
-  session.lastBuzzMs = now;
-  session.buzzerOn = !session.buzzerOn;
-  if (session.buzzerOn) {
-    tone(BUZZER_PIN, BUZZER_FREQUENCY);
-  } else {
-    noTone(BUZZER_PIN);
-  }
-}
-
-void finishHandled() {
-  stopBuzzer();
-  closeBox(session.boxNumber);
-  session.active = false;
-  Serial.printf("Command %ld -> hand cleared. Box %d closed.\n",
-                session.commandId, session.boxNumber);
-}
-
-void finishMissed() {
-  stopBuzzer();
-  setLed(session.boxIndex, false, true);
-  lockState[session.boxIndex] = "UNLOCKED";
-  sendBoxStatus();
-  session.active = false;
-  Serial.printf("Command %ld -> missed. Box %d left open with red LED.\n",
-                session.commandId, session.boxNumber);
-}
-
-void updateDoseSession() {
-  if (!session.active) return;
-
-  const unsigned long now = millis();
-
-  if (now - session.lastSensorMs >= SENSOR_INTERVAL_MS) {
-    session.lastSensorMs = now;
-    if (sensorAvailable && handDetected) {
-      session.handWasDetected = true;
-    } else if (sensorAvailable && session.handWasDetected) {
-      finishHandled();
-      return;
+    if (dist > 0 && dist < HAND_DISTANCE_CM) {
+      taken = true;
+      break;
     }
+    delay(300);
   }
 
-  updateBuzzer(now);
-
-  if (!session.alarm && now - session.startedAt >= CHECK_WINDOW_MS) {
-    startAlarm(now);
-    return;
-  }
-
-  if (session.alarm && now - session.alarmStartMs >= BUZZER_DURATION_MS) {
-    finishMissed();
-  }
-}
-
-// --------------------------------------------------------------- commands
-void pollNextCommand() {
-  // Let the active dose finish before requesting another command.
-  if (WiFi.status() != WL_CONNECTED || session.active) return;
-
-  HTTPClient http;
-  beginRequest(http, "/api/device/commands/next");
-  const int code = http.GET();
-  if (code != 200) {
-    http.end();
-    return;
-  }
-
-  const String payload = http.getString();
-  http.end();
-
-  StaticJsonDocument<768> doc;
-  if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
-  if (!doc["success"]) return;
-
-  JsonObject data = doc["data"].as<JsonObject>();
-  if (data.isNull() || !data.containsKey("command_id")) return;
-
-  const long commandId = data["command_id"] | -1;
-  const int boxNumber = data["box_number"] | 0;
-  const int boxId = data["box_id"] | boxNumber;
-  const char* action = data["action"].as<const char*>();
-
-  if (commandId < 0) return;
-
-  if (boxNumber < 1 || boxNumber > 3 || action == nullptr ||
-      strcmp(action, "OPEN") != 0) {
-    acknowledgeCommand(commandId, boxId, false,
-                       "Unsupported command or invalid box_number");
-    return;
-  }
-
-  // Duplicate delivery: never actuate twice. Only re-send the ACK.
-  if (commandId == lastExecutedCommandId) {
-    acknowledgeCommand(commandId, boxId, true);
-    return;
-  }
-
-  beginDoseSession(commandId, boxNumber);
-  const bool opened = openBox(boxNumber);
-  if (!opened) {
-    stopBuzzer();
-    session.active = false;
-    setLed(boxNumber - 1, false, true);
-    lockState[boxNumber - 1] = "ERROR";
+  if (taken) {
+    Serial.printf("Box %d -> TAKEN on time! Closing drawer...\n", boxNum);
+    delay(1500);
+    drawers[boxIndex].write(ANGLE_CLOSED);
+    digitalWrite(GREEN_LED_PINS[boxIndex], LOW);
+    boxLedStatus[boxIndex] = "OFF";
+    boxLockStatus[boxIndex] = "LOCKED";
     sendBoxStatus();
-    acknowledgeCommand(commandId, boxId, false, "Unable to unlock box");
+    noTone(BUZZER_PIN);
     return;
   }
 
-  lastExecutedCommandId = commandId;
-  if (commandPreferencesReady &&
-      commandPreferences.putLong("last_cmd", commandId) != sizeof(long)) {
-    Serial.println("Warning: could not persist the last command ID.");
+  Serial.printf("Box %d -> LATE! Switching to RED LED + Continuous Buzzer.\n", boxNum);
+  digitalWrite(GREEN_LED_PINS[boxIndex], LOW);
+  digitalWrite(RED_LED_PINS[boxIndex], HIGH);
+  boxLedStatus[boxIndex] = "RED";
+  sendBoxStatus();
+
+  unsigned long buzzStart = millis();
+  tone(BUZZER_PIN, BUZZER_FREQUENCY); // يبدأ الرن المتواصل
+
+  while (millis() - buzzStart < BUZZER_DURATION_MS) {
+    float dist = readDistanceCm();
+    if (dist > 0 && dist < HAND_DISTANCE_CM) {
+      taken = true;
+      break;
+    }
+    delay(200);
   }
-  if (!acknowledgeCommand(commandId, boxId, true)) {
-    Serial.printf("ACK failed for command %ld; server may redeliver.\n",
-                  commandId);
+
+  noTone(BUZZER_PIN); // يقف بس لو أخد الدواء أو الوقت خلص
+
+  if (taken) {
+    Serial.printf("Box %d -> TAKEN during alarm! Closing drawer...\n", boxNum);
+    delay(1200);
+    drawers[boxIndex].write(ANGLE_CLOSED);
+    digitalWrite(RED_LED_PINS[boxIndex], LOW);
+    boxLedStatus[boxIndex] = "OFF";
+    boxLockStatus[boxIndex] = "LOCKED";
+    sendBoxStatus();
+  } else {
+    boxLockStatus[boxIndex] = "UNLOCKED";
+    sendBoxStatus();
+    Serial.printf("Box %d -> MISSED! Red LED stays ON, drawer left open.\n", boxNum);
   }
 }
 
-// ------------------------------------------------------------------ setup
+// =====================================
+// SETUP
+// =====================================
 void setup() {
   Serial.begin(115200);
-
-  commandPreferencesReady = commandPreferences.begin("dosenest", false);
-  if (commandPreferencesReady) {
-    lastExecutedCommandId = commandPreferences.getLong("last_cmd", -1);
-    Serial.printf("Last executed command ID: %ld\n", lastExecutedCommandId);
-  } else {
-    Serial.println("Warning: command deduplication will not survive a reboot.");
-  }
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
@@ -456,68 +434,58 @@ void setup() {
     pinMode(GREEN_LED_PINS[i], OUTPUT);
     pinMode(RED_LED_PINS[i], OUTPUT);
   }
-  resetIndicators();
+
+  resetAllIndicators();
+  connectWiFi();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    setupLocalServer();
+    lastApiHeartbeatTime = millis();
+    sendApiHeartbeat();
+  }
 
   for (int i = 0; i < 3; i++) {
     drawers[i].setPeriodHertz(50);
     drawers[i].attach(SERVO_PINS[i], 500, 2400);
     drawers[i].write(ANGLE_CLOSED);
-    lockState[i] = "LOCKED";
   }
 
-#if USE_TLS
-  // For production, replace setInsecure() with a pinned root CA:
-  // secureClient.setCACert(rootCACertificate);
-  secureClient.setInsecure();
-#endif
+  Serial.println("LED Self-Check: GREEN ON...");
+  setAllLeds(true, false);
+  delay(1200);
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.println("LED Self-Check: RED ON...");
+  setAllLeds(false, true);
+  delay(1200);
 
-  const unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-    delay(500);
-    Serial.print('.');
+  resetAllIndicators();
+  for (int i = 0; i < 3; i++) {
+    boxLedStatus[i] = "OFF";
+    boxLockStatus[i] = "LOCKED";
   }
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    onWiFiConnected();
-  } else {
-    Serial.println("Wi-Fi not connected yet. Retrying in loop().");
-  }
-
-  Serial.println("DoseNest controller ready. Waiting for API commands.");
+  sendBoxStatus();
+  Serial.println("System Ready & Listening for Flutter App (Local + API)!");
 }
 
-// ------------------------------------------------------------------- loop
+// =====================================
+// LOOP
+// =====================================
 void loop() {
-  const unsigned long now = millis();
-  updateSensors(now);
-
   if (WiFi.status() != WL_CONNECTED) {
-    wasConnected = false;
-    reconnectWiFi();
-    updateDoseSession();
+    connectWiFi();
     return;
   }
 
-  if (!wasConnected) onWiFiConnected();
+  server.handleClient();
 
-  if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
-    lastHeartbeatMs = now;
-    sendHeartbeat();
-  }
+  unsigned long now = millis();
 
-  if (now - lastStatusMs >= STATUS_INTERVAL_MS) {
-    lastStatusMs = now;
-    sendBoxStatus();
-  }
-
-  if (now - lastPollMs >= POLL_INTERVAL_MS) {
-    lastPollMs = now;
+  // إرسال طلب واحد فقط في كل دورة لتجنب Poll Error: -1
+  if (now - lastApiHeartbeatTime >= API_HEARTBEAT_INTERVAL_MS) {
+    lastApiHeartbeatTime = now;
+    sendApiHeartbeat();
+  } else if (now - lastApiPollTime >= API_POLL_INTERVAL_MS) {
+    lastApiPollTime = now;
     pollNextCommand();
   }
-
-  updateDoseSession();
 }

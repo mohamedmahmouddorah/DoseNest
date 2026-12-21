@@ -4,7 +4,7 @@ import '../api/api_models.dart';
 
 /// What a planned local reminder means.
 ///
-/// * [before]   fires five minutes before the scheduled dose time.
+/// * [before]   fires two minutes before the scheduled dose time.
 /// * [overdue]  fires one minute after the scheduled dose time and is skipped
 ///   for occurrences the patient already confirmed as taken.
 enum DoseReminderKind { before, overdue }
@@ -46,7 +46,7 @@ class DoseReminderPlanner {
   static const int defaultHorizonDays = 30;
   static const int defaultMaxPerKind = 200;
 
-  static const Duration beforeOffset = Duration(minutes: 5);
+  static const Duration beforeOffset = Duration(minutes: 2);
   static const Duration overdueOffset = Duration(minutes: 1);
 
   /// Deterministic 32-bit notification id for one occurrence.
@@ -76,7 +76,7 @@ class DoseReminderPlanner {
   /// Builds the upcoming reminders for all active schedules.
   ///
   /// Confirmed/taken dose logs cancel only the overdue reminder of their
-  /// matching occurrence; the five-minute-before reminder is always planned.
+  /// matching occurrence; the two-minute-before reminder is always planned.
   static List<DoseReminder> plan({
     required List<Schedule> schedules,
     required Map<int, Assignment> assignmentsById,

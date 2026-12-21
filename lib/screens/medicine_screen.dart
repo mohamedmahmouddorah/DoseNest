@@ -340,27 +340,22 @@ class _MedicineScreenState extends State<MedicineScreen> {
             onRetry: _refresh,
             child: RefreshIndicator(
               onRefresh: _refresh,
-              child: ListView(
+              child: ResponsiveGridList(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                children: [
-                  ResponsiveGrid(
-                    children: [
-                      for (final medicine in medications)
-                        _MedicineCard(
-                          medicine: medicine,
-                          assignment: _assignmentFor(medicine.id, assignments),
-                          boxLabels: _boxLabels,
-                          onEdit: () => _openEditor(
-                            medicine,
-                            _assignmentFor(medicine.id, assignments),
-                          ),
-                          onDelete: () => _delete(medicine),
-                          onToggle: _toggleAssignment,
-                        ),
-                    ],
-                  ),
-                ],
+                itemCount: medications.length,
+                itemBuilder: (context, index) {
+                  final medicine = medications[index];
+                  final assignment = _assignmentFor(medicine.id, assignments);
+                  return _MedicineCard(
+                    medicine: medicine,
+                    assignment: assignment,
+                    boxLabels: _boxLabels,
+                    onEdit: () => _openEditor(medicine, assignment),
+                    onDelete: () => _delete(medicine),
+                    onToggle: _toggleAssignment,
+                  );
+                },
               ),
             ),
           ),

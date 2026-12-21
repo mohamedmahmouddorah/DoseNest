@@ -360,7 +360,7 @@ class NotificationService {
 
   /// Schedules dose reminders aligned with the ESP32 board:
   ///
-  /// * five minutes before each scheduled dose time (always), and
+  /// * two minutes before each scheduled dose time (always), and
   /// * one minute after it, cancelled when the dose is confirmed in the app or
   ///   the API reports an explicit taken result.
   ///

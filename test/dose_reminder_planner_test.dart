@@ -68,7 +68,7 @@ void main() {
     );
   }
 
-  test('plans five minutes before and one minute after the dose time', () {
+  test('plans two minutes before and one minute after the dose time', () {
     final now = tz.TZDateTime(cairo, 2026, 12, 20, 10);
     final reminders = DoseReminderPlanner.plan(
       schedules: [schedule()],
@@ -82,7 +82,7 @@ void main() {
 
     expect(reminders, hasLength(2));
     expect(reminders[0].kind, DoseReminderKind.before);
-    expect(reminders[0].time, tz.TZDateTime(cairo, 2026, 12, 20, 11, 55));
+    expect(reminders[0].time, tz.TZDateTime(cairo, 2026, 12, 20, 11, 58));
     expect(reminders[0].id, isNot(reminders[1].id));
     expect(reminders[1].kind, DoseReminderKind.overdue);
     expect(reminders[1].time, tz.TZDateTime(cairo, 2026, 12, 20, 12, 1));
@@ -217,7 +217,7 @@ void main() {
 
     expect(reminders, hasLength(1));
     expect(reminders.single.kind, DoseReminderKind.before);
-    expect(reminders.single.time, tz.TZDateTime(cairo, 2026, 12, 20, 23, 55));
+    expect(reminders.single.time, tz.TZDateTime(cairo, 2026, 12, 20, 23, 58));
   });
 
   test('past reminders are skipped and future start dates are respected', () {

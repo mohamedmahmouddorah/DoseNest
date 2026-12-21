@@ -174,11 +174,12 @@ class ResponsiveGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
-        var columns = (availableWidth / (minWidth + spacing)).floor().clamp(
-          1,
-          4,
-        );
-        if (availableWidth < minWidth + spacing) columns = 1;
+        final columns = availableWidth < minWidth + spacing
+            ? 1
+            : (availableWidth / (minWidth + spacing))
+                  .floor()
+                  .clamp(1, 4)
+                  .toInt();
         final itemWidth = (availableWidth - spacing * (columns - 1)) / columns;
         return Wrap(
           spacing: spacing,
@@ -190,6 +191,80 @@ class ResponsiveGrid extends StatelessWidget {
                 child: child,
               ),
           ],
+        );
+      },
+    );
+  }
+}
+
+/// Responsive grid backed by a lazy list so off-screen cards are not built.
+class ResponsiveGridList extends StatelessWidget {
+  const ResponsiveGridList({
+    required this.itemCount,
+    required this.itemBuilder,
+    this.header,
+    this.minWidth = 320,
+    this.spacing = 12,
+    this.padding = EdgeInsets.zero,
+    this.physics,
+    super.key,
+  });
+
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final Widget? header;
+  final double minWidth;
+  final double spacing;
+  final EdgeInsetsGeometry padding;
+  final ScrollPhysics? physics;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final resolvedPadding = padding.resolve(Directionality.of(context));
+        final availableWidth = (constraints.maxWidth -
+                resolvedPadding.horizontal)
+            .clamp(0.0, constraints.maxWidth);
+        final columns = availableWidth < minWidth + spacing
+            ? 1
+            : (availableWidth / (minWidth + spacing))
+                  .floor()
+                  .clamp(1, 4)
+                  .toInt();
+        final rowCount = (itemCount + columns - 1) ~/ columns;
+        final headerCount = header == null ? 0 : 1;
+
+        return ListView.builder(
+          physics: physics,
+          padding: padding,
+          itemCount: headerCount + rowCount,
+          itemBuilder: (context, listIndex) {
+            if (headerCount == 1 && listIndex == 0) {
+              return Padding(
+                padding: EdgeInsets.only(bottom: spacing),
+                child: header,
+              );
+            }
+
+            final rowIndex = listIndex - headerCount;
+            return Padding(
+              padding: EdgeInsets.only(bottom: spacing),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var column = 0; column < columns; column++) ...[
+                    if (column > 0) SizedBox(width: spacing),
+                    Expanded(
+                      child: rowIndex * columns + column < itemCount
+                          ? itemBuilder(context, rowIndex * columns + column)
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         );
       },
     );

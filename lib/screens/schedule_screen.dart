@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/api_models.dart';
@@ -13,9 +15,10 @@ import '../widgets/auth_widgets.dart';
 
 /// Design part 4 — Medication Schedule (stored in the REST API).
 class ScheduleScreen extends StatefulWidget {
-  const ScheduleScreen({this.api, super.key});
+  const ScheduleScreen({this.api, this.onDataChanged, super.key});
 
   final DoseNestApi? api;
+  final VoidCallback? onDataChanged;
 
   @override
   State<ScheduleScreen> createState() => _ScheduleScreenState();
@@ -58,33 +61,50 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     final results = await Future.wait<Object>(<Future<Object>>[
       _api.getAssignments(),
       _api.getSchedules(),
-      _api.getBoxes(),
-      _api.getDoseLogs(perPage: 100),
     ]);
     final assignments = results[0] as List<Assignment>;
     final schedules = results[1] as List<Schedule>;
-    final boxData =
-        results[2] as ({List<MedicineBox> boxes, DeviceStatus device});
-    final logsPage = results[3] as DoseLogPage;
     _assignments = assignments;
 
-    // Keep local dose reminders in sync with the latest schedules (part 8).
-    final boxLabels = <int, String>{
-      ...await BoxPreferences.loadLabels(),
-      ..._boxLabels,
-    };
-    for (final box in boxData.boxes) {
-      boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
-    }
-    final assignmentById = {for (final a in assignments) a.id: a};
+    // Reminder synchronization can involve many platform notification calls.
+    // Do it in the background so it cannot keep the schedule screen loading.
+    final strings = _strings;
+    unawaited(
+      _syncReminders(
+        assignments,
+        schedules,
+        beforeTitle:
+            strings?.text('doseReminderSoonTitle') ??
+            'Your dose is due in 2 minutes',
+        overdueTitle:
+            strings?.text('doseReminderOverdueTitle') ??
+            'You must take your medication now',
+      ),
+    );
+
+    return (assignments: assignments, schedules: schedules);
+  }
+
+  Future<void> _syncReminders(
+    List<Assignment> assignments,
+    List<Schedule> schedules, {
+    required String beforeTitle,
+    required String overdueTitle,
+  }) async {
     try {
-      final strings = _strings;
-      final beforeTitle =
-          strings?.text('doseReminderSoonTitle') ??
-          'Your dose is due in 5 minutes';
-      final overdueTitle =
-          strings?.text('doseReminderOverdueTitle') ??
-          'You must take your medication now';
+      final logsPage = await _api.getDoseLogs(perPage: 100);
+      // Keep local dose reminders in sync with the latest schedules.
+      final boxLabels = <int, String>{
+        ...await BoxPreferences.loadLabels(),
+        ..._boxLabels,
+      };
+      for (final assignment in assignments) {
+        boxLabels.putIfAbsent(
+          assignment.boxNumber,
+          () => 'Box ${assignment.boxNumber}',
+        );
+      }
+      final assignmentById = {for (final a in assignments) a.id: a};
       await NotificationService.instance.syncSchedules(
         schedules: schedules,
         assignmentsById: assignmentById,
@@ -94,10 +114,8 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         doseLogs: logsPage.logs,
       );
     } catch (_) {
-      // Notification scheduling must not break schedule display.
+      // Reminder syncing is best-effort and must not block schedule display.
     }
-
-    return (assignments: assignments, schedules: schedules);
   }
 
   void _refresh() {
@@ -130,7 +148,10 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         schedule: schedule,
       ),
     );
-    if (saved == true && mounted) _refresh();
+    if (saved == true && mounted) {
+      _refresh();
+      widget.onDataChanged?.call();
+    }
   }
 
   Future<void> _toggle(Schedule schedule) async {
@@ -140,7 +161,10 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         schedule.id,
         schedule.copyWith(isActive: !schedule.isActive),
       );
-      if (mounted) _refresh();
+      if (mounted) {
+        _refresh();
+        widget.onDataChanged?.call();
+      }
     } catch (error) {
       if (mounted) showApiError(context, error);
     } finally {
@@ -175,6 +199,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
       if (!mounted) return;
       showAppMessage(context, strings.text('deleted'));
       _refresh();
+      widget.onDataChanged?.call();
     } catch (error) {
       if (mounted) showApiError(context, error);
     }
@@ -225,32 +250,30 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                 onRetry: _refresh,
                 child: RefreshIndicator(
                   onRefresh: _onRefresh,
-                  child: ListView(
+                  child: ResponsiveGridList(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                    children: [
-                      Text(
-                        strings.text('scheduleHint'),
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    header: Text(
+                      strings.text('scheduleHint'),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(
                           color: AppColors.muted(context),
-                        ),
                       ),
-                      const SizedBox(height: 12),
-                      ResponsiveGrid(
-                        children: [
-                          for (final schedule in schedules)
-                            _ScheduleCard(
-                              schedule: schedule,
-                              boxLabel:
-                                  _boxLabels[schedule.boxNumber] ??
-                                  '${strings.text('box')} ${schedule.boxNumber}',
-                              onEdit: () => _openEditor(assignments, schedule),
-                              onDelete: () => _delete(schedule),
-                              onToggle: () => _toggle(schedule),
-                            ),
-                        ],
-                      ),
-                    ],
+                    ),
+                    itemCount: schedules.length,
+                    itemBuilder: (context, index) {
+                      final schedule = schedules[index];
+                      return _ScheduleCard(
+                        schedule: schedule,
+                        boxLabel:
+                            _boxLabels[schedule.boxNumber] ??
+                            '${strings.text('box')} ${schedule.boxNumber}',
+                        onEdit: () => _openEditor(assignments, schedule),
+                        onDelete: () => _delete(schedule),
+                        onToggle: () => _toggle(schedule),
+                      );
+                    },
                   ),
                 ),
               );

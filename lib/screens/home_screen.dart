@@ -51,10 +51,110 @@ class HomeScreen extends StatefulWidget {
 typedef _DashboardData = ({
   List<MedicineBox> boxes,
   List<Assignment> assignments,
+  List<Schedule> schedules,
   DeviceStatus device,
   DoseLogPage logs,
   DateTime lastUpdated,
 });
+
+class _NextDose {
+  const _NextDose({
+    required this.medicationName,
+    required this.medicationDosage,
+    required this.boxLabel,
+    required this.scheduledAt,
+    this.log,
+  });
+
+  final String medicationName;
+  final String medicationDosage;
+  final String boxLabel;
+  final DateTime scheduledAt;
+  final DoseLog? log;
+}
+
+_NextDose? _findNextDose({
+  required List<DoseLog> logs,
+  required List<Assignment> assignments,
+  required List<Schedule> schedules,
+  required Map<int, String> boxLabels,
+  required DateTime now,
+}) {
+  final confirmableLogs = logs.where((log) => log.canConfirm).toList()
+    ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+  if (confirmableLogs.isNotEmpty) {
+    final log = confirmableLogs.first;
+    return _NextDose(
+      medicationName: log.medicationName,
+      medicationDosage: log.medicationDosage,
+      boxLabel: log.boxNumber > 0
+          ? boxLabels[log.boxNumber] ?? 'Box ${log.boxNumber}'
+          : 'Box',
+      scheduledAt: log.scheduledAt,
+      log: log,
+    );
+  }
+
+  final assignmentById = {
+    for (final assignment in assignments) assignment.id: assignment,
+  };
+  _NextDose? next;
+  for (final schedule in schedules) {
+    if (!schedule.isActive) continue;
+    final assignment = assignmentById[schedule.assignmentId];
+    if (assignment == null || !assignment.isActive) continue;
+
+    final parts = schedule.scheduledTime.split(':');
+    if (parts.length < 2) continue;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      continue;
+    }
+    if (schedule.daysOfWeek.isEmpty) continue;
+
+    final startDate = _parseDateOnly(assignment.startDate);
+    final endDate = _parseDateOnly(assignment.endDate);
+    for (var offset = 0; offset <= 7; offset++) {
+      final day = DateTime(now.year, now.month, now.day + offset);
+      if (!schedule.daysOfWeek.contains(day.weekday)) continue;
+      final dateOnly = DateTime(day.year, day.month, day.day);
+      if (startDate != null && dateOnly.isBefore(startDate)) continue;
+      if (endDate != null && dateOnly.isAfter(endDate)) continue;
+
+      final occurrence = DateTime(day.year, day.month, day.day, hour, minute);
+      if (occurrence.isBefore(now)) continue;
+      if (next != null && !occurrence.isBefore(next.scheduledAt)) continue;
+
+      final boxNumber =
+          assignment.boxNumber > 0 ? assignment.boxNumber : schedule.boxNumber;
+      next = _NextDose(
+        medicationName: assignment.medicationName.trim().isNotEmpty
+            ? assignment.medicationName
+            : schedule.medicationName,
+        medicationDosage: assignment.medicationDosage.trim().isNotEmpty
+            ? assignment.medicationDosage
+            : schedule.medicationDosage,
+        boxLabel: boxNumber > 0
+            ? boxLabels[boxNumber] ?? 'Box $boxNumber'
+            : 'Box',
+        scheduledAt: occurrence,
+      );
+      break;
+    }
+  }
+  return next;
+}
+
+DateTime? _parseDateOnly(String? value) {
+  if (value == null || value.length < 10) return null;
+  final year = int.tryParse(value.substring(0, 4));
+  final month = int.tryParse(value.substring(5, 7));
+  final day = int.tryParse(value.substring(8, 10));
+  if (year == null || month == null || day == null) return null;
+  return DateTime(year, month, day);
+}
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
@@ -171,36 +271,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final assignments = results[2] as List<Assignment>;
     final schedules = results[3] as List<Schedule>;
 
-    // Best-effort sync so dose reminders stay scheduled (part 8).
-    try {
-      final storedLabels = await BoxPreferences.loadLabels();
-      final boxLabels = <int, String>{..._boxLabels, ...storedLabels};
-      for (final box in boxData.boxes) {
-        boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
-      }
-      final assignmentById = {for (final a in assignments) a.id: a};
-      final strings = _strings;
-      final beforeTitle =
-          strings?.text('doseReminderSoonTitle') ??
-          'Your dose is due in 5 minutes';
-      final overdueTitle =
-          strings?.text('doseReminderOverdueTitle') ??
-          'You must take your medication now';
-      await NotificationService.instance.syncSchedules(
-        schedules: schedules,
-        assignmentsById: assignmentById,
-        boxLabels: boxLabels,
-        beforeTitle: beforeTitle,
-        overdueTitle: overdueTitle,
-        doseLogs: (results[1] as DoseLogPage).logs,
-      );
-    } catch (_) {
-      // Never block dashboard loading on notification scheduling.
-    }
-
     final data = (
       boxes: boxData.boxes,
       assignments: assignments,
+      schedules: schedules,
       device: boxData.device,
       logs: results[1] as DoseLogPage,
       lastUpdated: DateTime.now(),
@@ -209,7 +283,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted && requestId == _loadRequestId) {
       setState(() => _lastDashboard = data);
     }
+
+    // Native notification scheduling may take much longer than the API calls.
+    // Keep it off the dashboard's critical loading path.
+    final strings = _strings;
+    unawaited(
+      _syncDashboardReminders(
+        boxes: boxData.boxes,
+        assignments: assignments,
+        schedules: schedules,
+        logs: (results[1] as DoseLogPage).logs,
+        beforeTitle:
+            strings?.text('doseReminderSoonTitle') ??
+            'Your dose is due in 2 minutes',
+        overdueTitle:
+            strings?.text('doseReminderOverdueTitle') ??
+            'You must take your medication now',
+      ),
+    );
     return data;
+  }
+
+  Future<void> _syncDashboardReminders({
+    required List<MedicineBox> boxes,
+    required List<Assignment> assignments,
+    required List<Schedule> schedules,
+    required List<DoseLog> logs,
+    required String beforeTitle,
+    required String overdueTitle,
+  }) async {
+    try {
+      final storedLabels = await BoxPreferences.loadLabels();
+      final boxLabels = <int, String>{..._boxLabels, ...storedLabels};
+      for (final box in boxes) {
+        boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
+      }
+      final assignmentById = {for (final a in assignments) a.id: a};
+      await NotificationService.instance.syncSchedules(
+        schedules: schedules,
+        assignmentsById: assignmentById,
+        boxLabels: boxLabels,
+        beforeTitle: beforeTitle,
+        overdueTitle: overdueTitle,
+        doseLogs: logs,
+      );
+    } catch (_) {
+      // Reminder syncing is best-effort and must not block dashboard display.
+    }
   }
 
   void _refresh() {
@@ -238,27 +358,107 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _confirmDose(DoseLog log) async {
     if (!_confirmingDoseIds.add(log.id)) return;
     final strings = AppStrings.of(context);
+    setState(() {});
     try {
-      await _api.confirmDose(log.id);
-      final scheduleId = log.scheduleId;
-      if (scheduleId != null) {
-        try {
-          await NotificationService.instance.cancelOverdueReminder(
-            scheduleId: scheduleId,
-            scheduledAt: log.scheduledAt,
-          );
-        } catch (_) {
-          // A later sync also skips confirmed overdue reminders.
-        }
-      }
+      final confirmedLog = await _api.confirmDose(log.id);
       if (!mounted) return;
+      _replaceDoseLog(confirmedLog);
+      _cancelDoseReminder(
+        confirmedLog.scheduleId == null ? log : confirmedLog,
+      );
       showAppMessage(context, strings.text('saved'));
-      _refresh();
+      _refreshPhysicalStatusAfterConfirm(log.boxNumber);
     } catch (error) {
       if (mounted) showApiError(context, error);
     } finally {
       _confirmingDoseIds.remove(log.id);
+      if (mounted) setState(() {});
     }
+  }
+
+  void _replaceDoseLog(DoseLog updatedLog) {
+    _DashboardData? replace(_DashboardData? data) {
+      if (data == null) return null;
+      final oldPage = data.logs;
+      final logs = oldPage.logs
+          .map((log) => log.id == updatedLog.id ? updatedLog : log)
+          .toList(growable: false);
+      return (
+        boxes: data.boxes,
+        assignments: data.assignments,
+        schedules: data.schedules,
+        device: data.device,
+        logs: DoseLogPage(
+          logs: logs,
+          page: oldPage.page,
+          perPage: oldPage.perPage,
+          total: oldPage.total,
+          totalPages: oldPage.totalPages,
+        ),
+        lastUpdated: data.lastUpdated,
+      );
+    }
+
+    setState(() {
+      _dashboardData = replace(_dashboardData);
+      _lastDashboard = replace(_lastDashboard);
+    });
+  }
+
+  void _cancelDoseReminder(DoseLog log) {
+    final scheduleId = log.scheduleId;
+    if (scheduleId == null) return;
+    unawaited(() async {
+      try {
+        await NotificationService.instance.cancelOverdueReminder(
+          scheduleId: scheduleId,
+          scheduledAt: log.scheduledAt,
+        );
+      } catch (_) {
+        // The next reminder sync also skips confirmed doses.
+      }
+    }());
+  }
+
+  void _refreshPhysicalStatusAfterConfirm(int boxNumber) {
+    unawaited(() async {
+      for (final delay in const <Duration>[
+        Duration(seconds: 6),
+        Duration(seconds: 12),
+      ]) {
+        await Future<void>.delayed(delay);
+        if (!mounted) return;
+        try {
+          final result = await _api.getBoxes();
+          if (!mounted) return;
+          _replacePhysicalStatus(result.boxes, result.device);
+          if (_boxForNumber(result.boxes, boxNumber).lockStatus == 'LOCKED') {
+            return;
+          }
+        } catch (_) {
+          // The regular dashboard refresh will try again later.
+        }
+      }
+    }());
+  }
+
+  void _replacePhysicalStatus(List<MedicineBox> boxes, DeviceStatus device) {
+    _DashboardData? replace(_DashboardData? data) {
+      if (data == null) return null;
+      return (
+        boxes: boxes,
+        assignments: data.assignments,
+        schedules: data.schedules,
+        device: device,
+        logs: data.logs,
+        lastUpdated: DateTime.now(),
+      );
+    }
+
+    setState(() {
+      _dashboardData = replace(_dashboardData);
+      _lastDashboard = replace(_lastDashboard);
+    });
   }
 
   Future<void> _showDoseDetails(DoseLog log) async {
@@ -320,6 +520,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               cachedData: _dashboardData,
               greetingName: greetingName,
               boxLabels: _boxLabels,
+              confirmingDoseIds: _confirmingDoseIds,
               onRefresh: _refresh,
               onConfirm: _confirmDose,
               onOpenDetails: _showDoseDetails,
@@ -331,7 +532,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               api: _api,
               onDataChanged: _onMedicineDataChanged,
             ),
-            ScheduleScreen(key: ValueKey<int>(_scheduleRevision), api: _api),
+            ScheduleScreen(
+              key: ValueKey<int>(_scheduleRevision),
+              api: _api,
+              onDataChanged: _refresh,
+            ),
             ProfileScreen(
               userKey: widget.user.uid,
               name: name,
@@ -391,6 +596,7 @@ class _DashboardTab extends StatelessWidget {
     required this.cachedData,
     required this.greetingName,
     required this.boxLabels,
+    required this.confirmingDoseIds,
     required this.onRefresh,
     required this.onConfirm,
     required this.onOpenDetails,
@@ -402,6 +608,7 @@ class _DashboardTab extends StatelessWidget {
   final _DashboardData? cachedData;
   final String greetingName;
   final Map<int, String> boxLabels;
+  final Set<int> confirmingDoseIds;
   final VoidCallback onRefresh;
   final Future<void> Function(DoseLog log) onConfirm;
   final Future<void> Function(DoseLog log) onOpenDetails;
@@ -427,6 +634,21 @@ class _DashboardTab extends StatelessWidget {
               ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
         final history = logs.toList()
           ..sort((a, b) => b.scheduledAt.compareTo(a.scheduledAt));
+        final visibleHistory = history.take(10).toList(growable: false);
+        final resolvedBoxLabels = <int, String>{...boxLabels};
+        for (var number = 1; number <= 3; number++) {
+          resolvedBoxLabels.putIfAbsent(
+            number,
+            () => '${strings.text('box')} $number',
+          );
+        }
+        final nextDose = _findNextDose(
+          logs: logs,
+          assignments: data?.assignments ?? const <Assignment>[],
+          schedules: data?.schedules ?? const <Schedule>[],
+          boxLabels: resolvedBoxLabels,
+          now: DateTime.now(),
+        );
 
         return AppStateView(
           isLoading:
@@ -439,163 +661,209 @@ class _DashboardTab extends StatelessWidget {
             onRefresh: () async {
               onRefresh();
             },
-            child: ListView(
+            child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-              children: [
-                Row(
-                  children: [
-                    const BrandMark(size: 46, compact: true),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      Row(
                         children: [
-                          Text(
-                            '${strings.text('hello')}, $greetingName',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
+                          const BrandMark(size: 46, compact: true),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${strings.text('hello')}, $greetingName',
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  strings.text('homeSubtitle'),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: AppColors.muted(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: AppTapGuard.protect(onRefresh),
+                            icon: Icon(
+                              Icons.refresh_rounded,
+                              color: AppColors.foreground(context),
+                            ),
+                            tooltip: strings.text('retry'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              strings.text('smartBoxDashboard'),
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                           ),
                           Text(
-                            strings.text('homeSubtitle'),
+                            strings.text('autoRefresh'),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: AppColors.muted(context),
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    IconButton(
-                      onPressed: AppTapGuard.protect(onRefresh),
-                      icon: Icon(
-                        Icons.refresh_rounded,
-                        color: AppColors.foreground(context),
+                      const SizedBox(height: 8),
+                      _DeviceBadge(
+                        device: data?.device,
+                        lastUpdated: data?.lastUpdated,
                       ),
-                      tooltip: strings.text('retry'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        strings.text('smartBoxDashboard'),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+                      const SizedBox(height: 16),
+                      _NextDoseCard(
+                        dose: nextDose,
+                        onConfirm: onConfirm,
+                        isConfirming: nextDose?.log != null &&
+                            confirmingDoseIds.contains(nextDose!.log!.id),
                       ),
-                    ),
-                    Text(
-                      strings.text('autoRefresh'),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: AppColors.muted(context),
+                      const SizedBox(height: 22),
+                      _SectionHeader(title: strings.text('boxStatus')),
+                      const SizedBox(height: 12),
+                      ResponsiveGrid(
+                        children: [
+                          for (var number = 1; number <= 3; number++)
+                            _BoxCard(
+                              box: _boxForNumber(data?.boxes, number),
+                              assignments:
+                                  (data?.assignments ?? const <Assignment>[])
+                                      .where(
+                                        (assignment) =>
+                                            assignment.boxNumber == number &&
+                                            assignment.isActive,
+                                      )
+                                      .toList(growable: false),
+                              label:
+                                  boxLabels[number] ??
+                                  '${strings.text('box')} $number',
+                            ),
+                        ],
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 22),
+                      _SectionHeader(title: strings.text('upcoming')),
+                      const SizedBox(height: 12),
+                    ]),
+                  ),
                 ),
-                const SizedBox(height: 8),
-                _DeviceBadge(
-                  device: data?.device,
-                  lastUpdated: data?.lastUpdated,
-                ),
-                const SizedBox(height: 16),
-                _NextDoseCard(
-                  log: upcoming.isEmpty ? null : upcoming.first,
-                  onConfirm: onConfirm,
-                ),
-                const SizedBox(height: 22),
-                _SectionHeader(title: strings.text('boxStatus')),
-                const SizedBox(height: 12),
-                ResponsiveGrid(
-                  children: [
-                    for (var number = 1; number <= 3; number++)
-                      _BoxCard(
-                        box: _boxForNumber(data?.boxes, number),
-                        assignments: (data?.assignments ?? const <Assignment>[])
-                            .where(
-                              (assignment) =>
-                                  assignment.boxNumber == number &&
-                                  assignment.isActive,
-                            )
-                            .toList(growable: false),
-                        label:
-                            boxLabels[number] ??
-                            '${strings.text('box')} $number',
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 22),
-                _SectionHeader(title: strings.text('upcoming')),
-                const SizedBox(height: 12),
                 if (upcoming.isEmpty)
-                  _EmptyHint(text: strings.text('noDoses'))
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    sliver: SliverToBoxAdapter(
+                      child: _EmptyHint(text: strings.text('noDoses')),
+                    ),
+                  )
                 else
-                  Column(
-                    children: [
-                      for (final log in upcoming)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: _DoseTile(
-                            log: log,
-                            boxLabel:
-                                boxLabels[log.boxNumber] ??
-                                '${strings.text('box')} ${log.boxNumber}',
-                            onTap: AppTapGuard.protect(
-                              () => onOpenDetails(log),
-                            )!,
-                            onConfirm: log.canConfirm
-                                ? () => onConfirm(log)
-                                : null,
-                          ),
-                        ),
-                    ],
-                  ),
-                const SizedBox(height: 22),
-                _SectionHeader(title: strings.text('doseHistory')),
-                const SizedBox(height: 12),
-                if (history.isEmpty)
-                  _EmptyHint(text: strings.text('noDoses'))
-                else
-                  Column(
-                    children: [
-                      for (final log in history.take(10))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: _DoseTile(
-                            log: log,
-                            boxLabel:
-                                boxLabels[log.boxNumber] ??
-                                '${strings.text('box')} ${log.boxNumber}',
-                            onTap: AppTapGuard.protect(
-                              () => onOpenDetails(log),
-                            )!,
-                          ),
-                        ),
-                    ],
-                  ),
-                const SizedBox(height: 22),
-                _SectionHeader(title: strings.text('quickActions')),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _QuickAction(
-                        icon: Icons.add_circle_outline_rounded,
-                        label: strings.text('addMedicine'),
-                        onTap: AppTapGuard.protect(onAddMedicine)!,
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final log = upcoming[index];
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _DoseTile(
+                              log: log,
+                              boxLabel:
+                                  boxLabels[log.boxNumber] ??
+                                  '${strings.text('box')} ${log.boxNumber}',
+                              onTap: AppTapGuard.protect(
+                                () => onOpenDetails(log),
+                              )!,
+                              onConfirm: log.canConfirm
+                                  ? () => onConfirm(log)
+                                  : null,
+                              isConfirming: confirmingDoseIds.contains(log.id),
+                            ),
+                          );
+                        },
+                        childCount: upcoming.length,
+                        addAutomaticKeepAlives: false,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _QuickAction(
-                        icon: Icons.calendar_month_outlined,
-                        label: strings.text('schedule'),
-                        onTap: AppTapGuard.protect(onOpenSchedule)!,
+                  ),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 12),
+                  sliver: SliverToBoxAdapter(
+                    child: _SectionHeader(title: strings.text('doseHistory')),
+                  ),
+                ),
+                if (visibleHistory.isEmpty)
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    sliver: SliverToBoxAdapter(
+                      child: _EmptyHint(text: strings.text('noDoses')),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final log = visibleHistory[index];
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _DoseTile(
+                              log: log,
+                              boxLabel:
+                                  boxLabels[log.boxNumber] ??
+                                  '${strings.text('box')} ${log.boxNumber}',
+                              onTap: AppTapGuard.protect(
+                                () => onOpenDetails(log),
+                              )!,
+                            ),
+                          );
+                        },
+                        childCount: visibleHistory.length,
+                        addAutomaticKeepAlives: false,
                       ),
                     ),
-                  ],
+                  ),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _SectionHeader(title: strings.text('quickActions')),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _QuickAction(
+                                icon: Icons.add_circle_outline_rounded,
+                                label: strings.text('addMedicine'),
+                                onTap: AppTapGuard.protect(onAddMedicine)!,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _QuickAction(
+                                icon: Icons.calendar_month_outlined,
+                                label: strings.text('schedule'),
+                                onTap: AppTapGuard.protect(onOpenSchedule)!,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -681,15 +949,30 @@ class _DeviceBadge extends StatelessWidget {
 }
 
 class _NextDoseCard extends StatelessWidget {
-  const _NextDoseCard({required this.log, required this.onConfirm});
+  const _NextDoseCard({
+    required this.dose,
+    required this.onConfirm,
+    required this.isConfirming,
+  });
 
-  final DoseLog? log;
+  final _NextDose? dose;
   final Future<void> Function(DoseLog log) onConfirm;
+  final bool isConfirming;
 
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    final next = log;
+    final next = dose;
+    final confirmableLog = next?.log;
+    final medicineName = next?.medicationName.trim() ?? '';
+    final details = <String>[];
+    if (next != null) {
+      if (next.medicationDosage.trim().isNotEmpty) {
+        details.add(next.medicationDosage);
+      }
+      if (next.boxLabel.isNotEmpty) details.add(next.boxLabel);
+      details.add(dateTimeLabel(context, next.scheduledAt));
+    }
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -736,7 +1019,9 @@ class _NextDoseCard extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           Text(
-            next?.medicationName ?? strings.text('noDoses'),
+            medicineName.isNotEmpty
+                ? medicineName
+                : strings.text('noDoses'),
             style: const TextStyle(
               color: AppColors.white,
               fontSize: 22,
@@ -745,25 +1030,35 @@ class _NextDoseCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            next == null
-                ? strings.text('nextDoseHint')
-                : '${next.medicationDosage} • '
-                      '${dateTimeLabel(context, next.scheduledAt)}',
+            next == null ? strings.text('nextDoseHint') : details.join(' - '),
             style: TextStyle(
               color: AppColors.white.withValues(alpha: .92),
               fontSize: 14,
             ),
           ),
-          if (next != null && next.canConfirm) ...[
+          if (confirmableLog?.canConfirm == true) ...[
             const SizedBox(height: 14),
             OutlinedButton.icon(
-              onPressed: AppTapGuard.protect(() => onConfirm(next)),
-              icon: const Icon(
-                Icons.check_circle_outline_rounded,
-                color: AppColors.white,
-              ),
+              onPressed: isConfirming
+                  ? null
+                  : AppTapGuard.protect(() => onConfirm(confirmableLog!)),
+              icon: isConfirming
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.white,
+                      ),
+                    )
+                  : const Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: AppColors.white,
+                    ),
               label: Text(
-                strings.text('confirmTaken'),
+                isConfirming
+                    ? strings.text('loading')
+                    : strings.text('confirmTaken'),
                 style: const TextStyle(color: AppColors.white),
               ),
               style: OutlinedButton.styleFrom(
@@ -941,12 +1236,14 @@ class _DoseTile extends StatelessWidget {
     required this.boxLabel,
     required this.onTap,
     this.onConfirm,
+    this.isConfirming = false,
   });
 
   final DoseLog log;
   final String boxLabel;
   final VoidCallback onTap;
   final VoidCallback? onConfirm;
+  final bool isConfirming;
 
   @override
   Widget build(BuildContext context) {
@@ -1019,14 +1316,27 @@ class _DoseTile extends StatelessWidget {
                             color: color,
                           ),
                         ),
-                        if (onConfirm != null)
-                          TextButton(
-                            onPressed: AppTapGuard.protect(onConfirm),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(strings.text('confirmTaken')),
-                            ),
-                          ),
+                        if (onConfirm != null || isConfirming)
+                          isConfirming
+                              ? const Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                )
+                              : TextButton(
+                                  onPressed: AppTapGuard.protect(onConfirm),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      strings.text('confirmTaken'),
+                                    ),
+                                  ),
+                                ),
                       ],
                     ),
                   ),
