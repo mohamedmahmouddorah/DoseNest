@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -51,6 +53,7 @@ typedef _DashboardData = ({
   List<Assignment> assignments,
   DeviceStatus device,
   DoseLogPage logs,
+  DateTime lastUpdated,
 });
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
@@ -60,6 +63,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _loadRequestId = 0;
   String? _displayNameOverride;
   _DashboardData? _lastDashboard;
+  Timer? _dashboardTimer;
+  _DashboardData? _dashboardData;
+  bool _refreshInProgress = false;
   Map<int, String> _boxLabels = const <int, String>{};
   final Set<int> _confirmingDoseIds = <int>{};
   DoseNestApi get _api => widget.api ?? DoseNestApi.instance;
@@ -75,6 +81,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BoxPreferences.loadLabels().then((labels) {
       if (mounted) setState(() => _boxLabels = labels);
     });
+    _dashboardTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && _tabIndex == 0) _refresh();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptNotifications();
     });
@@ -82,6 +91,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _dashboardTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -197,7 +207,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       assignments: assignments,
       device: boxData.device,
       logs: results[1] as DoseLogPage,
+      lastUpdated: DateTime.now(),
     );
+    if (mounted) _dashboardData = data;
     if (mounted && requestId == _loadRequestId) {
       setState(() => _lastDashboard = data);
     }
@@ -205,9 +217,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _refresh() {
-    setState(() {
-      _future = _load();
-    });
+    unawaited(_refreshData());
+  }
+
+  Future<void> _refreshData() async {
+    if (_refreshInProgress) return;
+
+    if (_dashboardData == null) {
+      if (mounted) setState(() => _future = _load());
+      return;
+    }
+
+    _refreshInProgress = true;
+    try {
+      final data = await _load();
+      if (mounted) setState(() => _dashboardData = data);
+    } catch (_) {
+      // Keep the current dashboard visible if a background refresh fails.
+    } finally {
+      _refreshInProgress = false;
+    }
   }
 
   Future<void> _confirmDose(DoseLog log) async {
@@ -291,6 +320,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             _DashboardTab(
               future: _future,
+              cachedData: _dashboardData,
               greetingName: greetingName,
               boxLabels: _boxLabels,
               onRefresh: _refresh,
@@ -361,6 +391,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 class _DashboardTab extends StatelessWidget {
   const _DashboardTab({
     required this.future,
+    required this.cachedData,
     required this.greetingName,
     required this.boxLabels,
     required this.onRefresh,
@@ -371,6 +402,7 @@ class _DashboardTab extends StatelessWidget {
   });
 
   final Future<_DashboardData> future;
+  final _DashboardData? cachedData;
   final String greetingName;
   final Map<int, String> boxLabels;
   final VoidCallback onRefresh;
@@ -387,7 +419,8 @@ class _DashboardTab extends StatelessWidget {
     return FutureBuilder<_DashboardData>(
       future: future,
       builder: (context, snapshot) {
-        final logs = snapshot.data?.logs.logs ?? const <DoseLog>[];
+        final data = cachedData ?? snapshot.data;
+        final logs = data?.logs.logs ?? const <DoseLog>[];
         final upcoming =
             logs
                 .where(
@@ -399,8 +432,10 @@ class _DashboardTab extends StatelessWidget {
           ..sort((a, b) => b.scheduledAt.compareTo(a.scheduledAt));
 
         return AppStateView(
-          isLoading: snapshot.connectionState == ConnectionState.waiting,
-          error: snapshot.hasError ? snapshot.error : null,
+          isLoading:
+              data == null &&
+              snapshot.connectionState == ConnectionState.waiting,
+          error: data == null && snapshot.hasError ? snapshot.error : null,
           isEmpty: false,
           onRetry: onRefresh,
           child: RefreshIndicator(
@@ -445,7 +480,29 @@ class _DashboardTab extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
-                _DeviceBadge(device: snapshot.data?.device),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.text('smartBoxDashboard'),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      strings.text('autoRefresh'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: AppColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _DeviceBadge(
+                  device: data?.device,
+                  lastUpdated: data?.lastUpdated,
+                ),
                 const SizedBox(height: 16),
                 _NextDoseCard(
                   log: upcoming.isEmpty ? null : upcoming.first,
@@ -456,21 +513,19 @@ class _DashboardTab extends StatelessWidget {
                 const SizedBox(height: 12),
                 ResponsiveGrid(
                   children: [
-                    for (final box
-                        in snapshot.data?.boxes ?? const <MedicineBox>[])
+                    for (var number = 1; number <= 3; number++)
                       _BoxCard(
-                        box: box,
-                        assignments:
-                            (snapshot.data?.assignments ?? const <Assignment>[])
-                                .where(
-                                  (assignment) =>
-                                      assignment.boxId == box.id &&
-                                      assignment.isActive,
-                                )
-                                .toList(growable: false),
+                        box: _boxForNumber(data?.boxes, number),
+                        assignments: (data?.assignments ?? const <Assignment>[])
+                            .where(
+                              (assignment) =>
+                                  assignment.boxNumber == number &&
+                                  assignment.isActive,
+                            )
+                            .toList(growable: false),
                         label:
-                            boxLabels[box.boxNumber] ??
-                            '${strings.text('box')} ${box.boxNumber}',
+                            boxLabels[number] ??
+                            '${strings.text('box')} $number',
                       ),
                   ],
                 ),
@@ -555,9 +610,10 @@ class _DashboardTab extends StatelessWidget {
 }
 
 class _DeviceBadge extends StatelessWidget {
-  const _DeviceBadge({required this.device});
+  const _DeviceBadge({required this.device, this.lastUpdated});
 
   final DeviceStatus? device;
+  final DateTime? lastUpdated;
 
   @override
   Widget build(BuildContext context) {
@@ -573,22 +629,53 @@ class _DeviceBadge extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            device == null || device!.lastSeenAt == null
-                ? '${strings.text('lastSeen')}: —'
-                : '${strings.text('lastSeen')}: '
-                      '${dateTimeLabel(context, device!.lastSeenAt)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.start,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: AppColors.muted(context)),
+          Row(
+            children: [
+              Icon(Icons.router_rounded, size: 20, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.text('status'),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              StatusPill(label: label, color: color),
+            ],
           ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: StatusPill(label: label, color: color),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            children: [
+              Text(
+                '${strings.text('lastSeen')}: ${device?.lastSeenAt == null ? '—' : dateTimeLabel(context, device!.lastSeenAt)}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
+              ),
+              Text(
+                '${strings.text('lastUpdate')}: ${lastUpdated == null ? '—' : dateTimeLabel(context, lastUpdated)}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
+              ),
+              if (device?.firmwareVersion?.trim().isNotEmpty == true)
+                Text(
+                  '${strings.text('firmware')}: ${device!.firmwareVersion}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.muted(context),
+                  ),
+                ),
+              if (device?.uptimeSeconds != null)
+                Text(
+                  '${strings.text('uptime')}: ${_formatUptime(device!.uptimeSeconds!)}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.muted(context),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -800,8 +887,53 @@ class _BoxCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          _SensorStatusRow(
+            label: strings.text('handSensor'),
+            value: box.handSensorStatus ?? box.sensorStatus,
+          ),
+          const SizedBox(height: 8),
+          _SensorStatusRow(
+            label: strings.text('distanceSensor'),
+            value: box.distanceSensorStatus ?? box.sensorStatus,
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _SensorStatusRow extends StatelessWidget {
+  const _SensorStatusRow({required this.label, required this.value});
+
+  final String label;
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final normalized = value?.trim().toLowerCase();
+    final available =
+        normalized != null &&
+        normalized.isNotEmpty &&
+        normalized != 'unavailable' &&
+        normalized != 'offline';
+    final color = available ? AppColors.success : AppColors.muted(context);
+
+    return Row(
+      children: [
+        Icon(Icons.sensors_rounded, size: 16, color: color),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(label, style: Theme.of(context).textTheme.bodySmall),
+        ),
+        StatusPill(
+          label: available
+              ? strings.text('sensorAvailable')
+              : strings.text('sensorUnavailable'),
+          color: color,
+        ),
+      ],
     );
   }
 }
@@ -1174,3 +1306,352 @@ Color _ledColor(BuildContext context, String led) => switch (led) {
   'BLUE' => AppColors.teal,
   _ => AppColors.muted(context),
 };
+
+String _formatUptime(int seconds) {
+  final duration = Duration(seconds: seconds);
+  final days = duration.inDays;
+  final hours = duration.inHours.remainder(24);
+  final minutes = duration.inMinutes.remainder(60);
+  if (days > 0) return '${days}d ${hours}h';
+  if (duration.inHours > 0) return '${duration.inHours}h ${minutes}m';
+  return '${duration.inMinutes}m';
+}
+
+MedicineBox _boxForNumber(List<MedicineBox>? boxes, int number) {
+  for (final box in boxes ?? const <MedicineBox>[]) {
+    if (box.boxNumber == number) return box;
+  }
+  return MedicineBox(
+    id: 0,
+    boxNumber: number,
+    status: 'idle',
+    ledStatus: 'OFF',
+    lockStatus: 'LOCKED',
+  );
+}
+
+class _ProfileTabState extends State<_ProfileTab> with WidgetsBindingObserver {
+  late ThemeMode _themeMode = widget.themeMode;
+  late String _localeCode = widget.locale?.languageCode ?? 'system';
+  bool _notificationsEnabled = false;
+  bool _notificationBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshNotificationState();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshNotificationState();
+    }
+  }
+
+  Future<void> _refreshNotificationState() async {
+    final service = NotificationService.instance;
+    final enabled = await service.isEnabled();
+    if (!mounted) return;
+    setState(() {
+      _notificationsEnabled = enabled;
+    });
+  }
+
+  Future<void> _toggleNotifications(bool value) async {
+    if (_notificationBusy) return;
+    final strings = AppStrings.of(context);
+    setState(() => _notificationBusy = true);
+    try {
+      final service = NotificationService.instance;
+      if (value) {
+        await service.init();
+        final granted = await service.areNotificationsAllowed();
+        if (granted) {
+          await service.setEnabled(true);
+          if (mounted) {
+            setState(() => _notificationsEnabled = true);
+            widget.onRemindersChanged();
+          }
+        } else {
+          // Permission not granted: open notification settings directly.
+          await service.openNotificationSettings();
+          if (mounted) {
+            setState(() => _notificationsEnabled = false);
+            showAppMessage(
+              context,
+              strings.text('notificationPermissionDenied'),
+            );
+          }
+        }
+      } else {
+        await service.setEnabled(false);
+        if (mounted) setState(() => _notificationsEnabled = false);
+      }
+    } finally {
+      if (mounted) setState(() => _notificationBusy = false);
+      _refreshNotificationState();
+    }
+  }
+
+  Future<void> _sendTestNotification() async {
+    if (_notificationBusy) return;
+    final strings = AppStrings.of(context);
+    setState(() => _notificationBusy = true);
+    try {
+      final service = NotificationService.instance;
+      await service.init();
+      final granted = await service.areNotificationsAllowed();
+      if (!granted) {
+        // Permission is off: open notification settings directly and do not send.
+        await service.openNotificationSettings();
+        if (mounted) {
+          showAppMessage(context, strings.text('notificationPermissionDenied'));
+        }
+        return;
+      }
+      await service.setEnabled(true);
+      if (mounted) {
+        setState(() => _notificationsEnabled = true);
+        widget.onRemindersChanged();
+      }
+      await service.showTestNotification(strings);
+      if (mounted) {
+        showAppMessage(context, strings.text('testNotificationSent'));
+      }
+    } finally {
+      if (mounted) setState(() => _notificationBusy = false);
+      _refreshNotificationState();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const SizedBox(height: 8),
+        const Center(child: BrandMark(size: 88)),
+        const SizedBox(height: 16),
+        Text(
+          widget.name,
+          textAlign: TextAlign.center,
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          widget.email,
+          textAlign: TextAlign.center,
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: AppColors.muted(context)),
+        ),
+        const SizedBox(height: 28),
+        Text(
+          strings.text('settings'),
+          style: Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 12),
+        _SettingsCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SettingLabel(
+                icon: Icons.brightness_6_rounded,
+                label: strings.text('appearance'),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final option
+                      in <({ThemeMode mode, String label, IconData icon})>[
+                        (
+                          mode: ThemeMode.system,
+                          label: strings.text('systemDefault'),
+                          icon: Icons.phone_iphone_rounded,
+                        ),
+                        (
+                          mode: ThemeMode.light,
+                          label: strings.text('light'),
+                          icon: Icons.light_mode_rounded,
+                        ),
+                        (
+                          mode: ThemeMode.dark,
+                          label: strings.text('dark'),
+                          icon: Icons.dark_mode_rounded,
+                        ),
+                      ])
+                    ChoiceChip(
+                      avatar: Icon(option.icon, size: 16),
+                      label: Text(
+                        option.label,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      selected: _themeMode == option.mode,
+                      onSelected: AppTapGuard.protectValue((selected) {
+                        if (!selected) return;
+                        setState(() => _themeMode = option.mode);
+                        widget.onThemeModeChanged(option.mode);
+                      }),
+                      visualDensity: VisualDensity.compact,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              _SettingLabel(
+                icon: Icons.language_rounded,
+                label: strings.text('languageLabel'),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final option
+                      in <({String code, String label, IconData? icon})>[
+                        (
+                          code: 'system',
+                          label: strings.text('systemDefault'),
+                          icon: Icons.settings_suggest_rounded,
+                        ),
+                        (
+                          code: 'en',
+                          label: strings.text('english'),
+                          icon: null,
+                        ),
+                        (code: 'ar', label: strings.text('arabic'), icon: null),
+                      ])
+                    ChoiceChip(
+                      avatar: option.icon == null
+                          ? null
+                          : Icon(option.icon, size: 16),
+                      label: Text(
+                        option.label,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      selected: _localeCode == option.code,
+                      onSelected: AppTapGuard.protectValue((selected) {
+                        if (!selected) return;
+                        setState(() => _localeCode = option.code);
+                        widget.onLocaleChanged(
+                          option.code == 'system' ? null : Locale(option.code),
+                        );
+                      }),
+                      visualDensity: VisualDensity.compact,
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SettingsCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SettingLabel(
+                icon: Icons.notifications_active_rounded,
+                label: strings.text('notifications'),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                strings.text('notificationsHint'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.muted(context),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                value: _notificationsEnabled,
+                onChanged: _notificationBusy ? null : _toggleNotifications,
+                title: Text(strings.text('remindersEnabled')),
+                subtitle: Text(
+                  _notificationsEnabled
+                      ? strings.text('remindersEnabledOn')
+                      : strings.text('remindersEnabledOff'),
+                ),
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: AppTapGuard.protect(
+                    _notificationBusy ? null : _sendTestNotification,
+                  ),
+                  icon: const Icon(Icons.notification_add_outlined),
+                  label: Text(strings.text('testNotification')),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        PrimaryButton(
+          label: strings.text('signOut'),
+          icon: Icons.logout_rounded,
+          onPressed: AppTapGuard.protect(widget.onSignOut),
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingsCard extends StatelessWidget {
+  const _SettingsCard({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface(context),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border(context)),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _SettingLabel extends StatelessWidget {
+  const _SettingLabel({required this.icon, required this.label});
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 20, color: AppColors.teal),
+        const SizedBox(width: 8),
+        Text(
+          label,
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ],
+    );
+  }
+}
+>>>>>>> origin/main

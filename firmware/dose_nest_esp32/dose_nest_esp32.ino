@@ -54,6 +54,7 @@ static const unsigned long BUZZER_DURATION_MS = 10000;
 static const unsigned long SENSOR_INTERVAL_MS = 300;
 static const unsigned long BUZZER_TOGGLE_MS = 250;
 static const unsigned long HTTP_TIMEOUT_MS = 5000;
+static const float MAX_DISTANCE_CM = 400.0;
 
 // ------------------------------------------------------------------ state
 Servo drawers[3];
@@ -66,8 +67,14 @@ unsigned long lastPollMs = 0;
 unsigned long lastHeartbeatMs = 0;
 unsigned long lastStatusMs = 0;
 unsigned long lastWifiAttemptMs = 0;
+unsigned long lastSensorReadMs = 0;
 unsigned long wifiBackoffMs = 1000;
 bool wasConnected = false;
+float lastDistanceCm = 999.0;
+bool sensorAvailable = false;
+bool handDetected = false;
+bool lastSensorAvailable = false;
+bool lastHandDetected = false;
 
 struct DoseSession {
   bool active = false;
@@ -140,9 +147,17 @@ bool postJson(const char* path, const String& body) {
 void sendHeartbeat() {
   if (WiFi.status() != WL_CONNECTED) return;
 
-  StaticJsonDocument<192> doc;
+  StaticJsonDocument<256> doc;
   doc["firmware_version"] = FIRMWARE_VERSION;
   doc["uptime_seconds"] = millis() / 1000;
+  doc["sensor_status"] = sensorAvailable ? "AVAILABLE" : "UNAVAILABLE";
+  doc["hand_sensor_status"] = handDetected ? "DETECTED" : "CLEAR";
+  doc["distance_sensor_status"] = sensorAvailable ? "OK" : "UNAVAILABLE";
+  if (sensorAvailable) {
+    doc["distance_cm"] = lastDistanceCm;
+  } else {
+    doc["distance_cm"] = nullptr;
+  }
 
   String body;
   serializeJson(doc, body);
@@ -152,13 +167,21 @@ void sendHeartbeat() {
 void sendBoxStatus() {
   if (WiFi.status() != WL_CONNECTED) return;
 
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   JsonArray boxes = doc.createNestedArray("boxes");
   for (int i = 0; i < 3; i++) {
     JsonObject box = boxes.createNestedObject();
     box["box_number"] = i + 1;
     box["led_status"] = ledState[i];
     box["lock_status"] = lockState[i];
+    box["sensor_status"] = sensorAvailable ? "AVAILABLE" : "UNAVAILABLE";
+    box["hand_sensor_status"] = handDetected ? "DETECTED" : "CLEAR";
+    box["distance_sensor_status"] = sensorAvailable ? "OK" : "UNAVAILABLE";
+    if (sensorAvailable) {
+      box["distance_cm"] = lastDistanceCm;
+    } else {
+      box["distance_cm"] = nullptr;
+    }
   }
 
   String body;
@@ -198,6 +221,23 @@ float readDistanceCm() {
   const long duration = pulseIn(ECHO_PIN, HIGH, 30000);
   if (duration == 0) return 999.0;
   return (duration * 0.0343f) / 2.0f;
+}
+
+void updateSensors(unsigned long now) {
+  if (now - lastSensorReadMs < SENSOR_INTERVAL_MS) return;
+  lastSensorReadMs = now;
+
+  const float distance = readDistanceCm();
+  sensorAvailable = distance > 0.0 && distance < MAX_DISTANCE_CM;
+  lastDistanceCm = sensorAvailable ? distance : 999.0;
+  handDetected = sensorAvailable && distance < HAND_DISTANCE_CM;
+
+  if (sensorAvailable != lastSensorAvailable ||
+      handDetected != lastHandDetected) {
+    lastSensorAvailable = sensorAvailable;
+    lastHandDetected = handDetected;
+    sendBoxStatus();
+  }
 }
 
 void setLed(int index, bool green, bool red) {
@@ -304,8 +344,7 @@ void updateDoseSession() {
 
   if (now - session.lastSensorMs >= SENSOR_INTERVAL_MS) {
     session.lastSensorMs = now;
-    const float distance = readDistanceCm();
-    if (distance > 0 && distance < HAND_DISTANCE_CM) {
+    if (sensorAvailable && handDetected) {
       finishTaken();
       return;
     }
@@ -430,6 +469,9 @@ void setup() {
 
 // ------------------------------------------------------------------- loop
 void loop() {
+  const unsigned long now = millis();
+  updateSensors(now);
+
   if (WiFi.status() != WL_CONNECTED) {
     wasConnected = false;
     reconnectWiFi();
@@ -438,8 +480,6 @@ void loop() {
   }
 
   if (!wasConnected) onWiFiConnected();
-
-  const unsigned long now = millis();
 
   if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
     lastHeartbeatMs = now;
