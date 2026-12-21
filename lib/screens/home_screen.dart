@@ -8,6 +8,7 @@ import '../api/api_models.dart';
 import '../api/dose_nest_api.dart';
 import '../localization/app_strings.dart';
 import '../screens/medicine_screen.dart';
+import '../screens/profile_screen.dart';
 import '../screens/schedule_screen.dart';
 import '../theme/app_theme.dart';
 import '../utils/box_preferences.dart';
@@ -58,6 +59,10 @@ typedef _DashboardData = ({
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
   int _scheduleRevision = 0;
+  int _medicineRevision = 0;
+  int _loadRequestId = 0;
+  String? _displayNameOverride;
+  _DashboardData? _lastDashboard;
   Timer? _dashboardTimer;
   _DashboardData? _dashboardData;
   bool _refreshInProgress = false;
@@ -154,6 +159,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<_DashboardData> _load() async {
+    final requestId = ++_loadRequestId;
     final results = await Future.wait<Object>(<Future<Object>>[
       _api.getBoxes(),
       _api.getDoseLogs(perPage: 50),
@@ -167,9 +173,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // Best-effort sync so dose reminders stay scheduled (part 8).
     try {
+      final storedLabels = await BoxPreferences.loadLabels();
       final boxLabels = <int, String>{
-        ...await BoxPreferences.loadLabels(),
         ..._boxLabels,
+        ...storedLabels,
       };
       for (final box in boxData.boxes) {
         boxLabels.putIfAbsent(box.boxNumber, () => 'Box ${box.boxNumber}');
@@ -203,6 +210,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       lastUpdated: DateTime.now(),
     );
     if (mounted) _dashboardData = data;
+    if (mounted && requestId == _loadRequestId) {
+      setState(() => _lastDashboard = data);
+    }
     return data;
   }
 
@@ -280,16 +290,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _onBoxLabelsChanged(Map<int, String> labels) async {
+    setState(() {
+      _boxLabels = Map<int, String>.unmodifiable(labels);
+      _medicineRevision++;
+      _scheduleRevision++;
+      _future = _load();
+    });
+  }
+
+  void _onDisplayNameChanged(String name) {
+    setState(() => _displayNameOverride = name.trim());
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    final name = widget.user.displayName?.trim();
-    final greetingName = (name != null && name.isNotEmpty)
-        ? name.split(' ').first
+    final rawName = _displayNameOverride ?? widget.user.displayName?.trim() ?? '';
+    final name = rawName.trim();
+    final greetingName = name.isNotEmpty
+        ? name.split(RegExp(r'\s+')).first
         : strings.text('friend');
-    final displayName = (name != null && name.isNotEmpty)
-        ? name
-        : strings.text('friend');
+    final dashboard = _lastDashboard;
 
     return Scaffold(
       body: SafeArea(
@@ -307,15 +329,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onAddMedicine: () => setState(() => _tabIndex = 1),
               onOpenSchedule: () => setState(() => _tabIndex = 2),
             ),
-            MedicineScreen(api: _api, onDataChanged: _onMedicineDataChanged),
+            MedicineScreen(
+              key: ValueKey<int>(_medicineRevision),
+              api: _api,
+              onDataChanged: _onMedicineDataChanged,
+            ),
             ScheduleScreen(key: ValueKey<int>(_scheduleRevision), api: _api),
-            _ProfileTab(
-              name: displayName,
+            ProfileScreen(
+              userKey: widget.user.uid,
+              name: name,
               email: widget.user.email ?? '',
               themeMode: widget.themeMode,
               locale: widget.locale,
+              boxLabels: _boxLabels,
+              boxes: dashboard?.boxes ?? const <MedicineBox>[],
+              assignments: dashboard?.assignments ?? const <Assignment>[],
+              doseLogs: dashboard?.logs.logs ?? const <DoseLog>[],
+              device: dashboard?.device,
               onThemeModeChanged: widget.onThemeModeChanged,
               onLocaleChanged: widget.onLocaleChanged,
+              onDisplayNameChanged: _onDisplayNameChanged,
+              onBoxLabelsChanged: _onBoxLabelsChanged,
               onSignOut: widget.onSignOut,
               onRemindersChanged: _refresh,
             ),
@@ -1296,31 +1330,6 @@ MedicineBox _boxForNumber(List<MedicineBox>? boxes, int number) {
   );
 }
 
-class _ProfileTab extends StatefulWidget {
-  const _ProfileTab({
-    required this.name,
-    required this.email,
-    required this.themeMode,
-    required this.locale,
-    required this.onThemeModeChanged,
-    required this.onLocaleChanged,
-    required this.onSignOut,
-    required this.onRemindersChanged,
-  });
-
-  final String name;
-  final String email;
-  final ThemeMode themeMode;
-  final Locale? locale;
-  final Future<void> Function(ThemeMode mode) onThemeModeChanged;
-  final Future<void> Function(Locale? locale) onLocaleChanged;
-  final VoidCallback onSignOut;
-  final VoidCallback onRemindersChanged;
-
-  @override
-  State<_ProfileTab> createState() => _ProfileTabState();
-}
-
 class _ProfileTabState extends State<_ProfileTab> with WidgetsBindingObserver {
   late ThemeMode _themeMode = widget.themeMode;
   late String _localeCode = widget.locale?.languageCode ?? 'system';
@@ -1645,3 +1654,4 @@ class _SettingLabel extends StatelessWidget {
     );
   }
 }
+>>>>>>> origin/main
