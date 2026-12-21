@@ -3,18 +3,17 @@
 #include <ESP32Servo.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
-
+#include "secrets.h"
 // =====================================
 // 1) إعدادات الواي فاي (للبوردة الحقيقية)
 // =====================================
-const char* ssid     = "We512";
-const char* password = "Giza01149";
-
+const char* ssid     = DOSENEST_WIFI_SSID;
+const char* password = DOSENEST_WIFI_PASSWORD;
 // =====================================
 // 2) إعدادات الـ REST API (DoseNest)
 // =====================================
 const char* BASE_URL         = "https://dose-nest-api.cloider.app";
-const char* DEVICE_API_KEY   = "5da73e820a0780887d12238608d8cae21b7330b465cf2be6";
+const char* DEVICE_API_KEY = DOSENEST_DEVICE_API_KEY;
 const char* FIRMWARE_VERSION = "1.0.0";
 
 const unsigned long API_HEARTBEAT_INTERVAL_MS = 25000; // كل 25 ثانية للبوردة الحقيقية

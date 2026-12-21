@@ -14,14 +14,12 @@ control that sketch. Flash this REST sketch for the physical app integration.
    - `ArduinoJson`
    - `WiFi` / `HTTPClient` / `WiFiClientSecure` (bundled with ESP32 core)
 2. Open `dose_nest_esp32.ino`.
-3. Fill in:
-   - `WIFI_SSID`, `WIFI_PASSWORD`
-   - `BASE_URL` (default `https://dose-nest-api.cloider.app`)
-   - `DEVICE_API_KEY` — the **device-scope** key, not the Flutter app key.
-4. For local development over plain HTTP, set `#define USE_TLS 0` and use a
+3. Copy `secrets.example.h` to `secrets.h` and set your local Wi-Fi credentials and device-scope API key. `secrets.h` is ignored by Git and must not be committed.
+4. Set `BASE_URL` in the sketch if your API address differs from the default.
+5. For local development over plain HTTP, set `#define USE_TLS 0` and use a
    `http://...` base URL. For production keep TLS enabled and replace
    `secureClient.setInsecure()` with a pinned root CA certificate.
-5. Flash to the ESP32.
+6. Flash to the ESP32.
 
 ## Behavior
 

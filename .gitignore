@@ -50,3 +50,4 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+/firmware/dose_nest_esp32/secrets.h
