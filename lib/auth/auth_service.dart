@@ -36,6 +36,13 @@ class AuthService {
     );
   }
 
+  static Future<void> updateDisplayName(String name) async {
+    final user = _auth.currentUser;
+    if (user == null) throw const FirebaseNotReadyException();
+    await user.updateDisplayName(name.trim());
+    await user.reload();
+  }
+
   static Future<void> sendPasswordReset(String email) {
     return _auth.sendPasswordResetEmail(email: email.trim());
   }
